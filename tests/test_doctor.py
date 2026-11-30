@@ -29,7 +29,7 @@ class DoctorTests(unittest.TestCase):
         self.assertTrue(problems[0].blocking)
         self.assertIn('chezmoi apply --force ~/.bashrc', problems[0].fix)
         self.assertFalse(problems[1].blocking)
-        self.assertIn('1 dotfile change not applied yet: ~/.config/new', problems[1].summary)
+        self.assertEqual('1 dotfile change not applied yet:\n      - ~/.config/new', problems[1].summary)
 
     def test_reboot_flag_names_the_packages(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -129,6 +129,13 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(self.git(mine, 'status', '--porcelain', '--untracked-files=all').split('\n')[:2],
                          ['?? dot_config/mise/private_secrets.toml', '?? stray-secret.env'])
 
+    def test_file_lists_are_one_per_line(self):
+        paths = [f'dir/file{n}' for n in range(12)]
+        self.assertEqual(sync_status.bullets(paths[:2], indent=2), '\n  - dir/file0\n  - dir/file1')
+        lines = sync_status.bullets(paths).splitlines()[1:]
+        self.assertEqual(len(lines), 11)
+        self.assertEqual(lines[-1], '        ...and 2 more')
+
     def test_sync_declined_prints_the_commands(self):
         mine, _ = self.clones()
         (mine / 'dot_claude').mkdir()

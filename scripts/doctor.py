@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_pins  # noqa: E402
 import chezmoi_conflicts  # noqa: E402
-from sync_status import Problem, dotfiles_problems, git_state, listing, plural, repo_problems, tilde  # noqa: E402
+from sync_status import Problem, bullets, dotfiles_problems, git_state, listing, plural, repo_problems, tilde  # noqa: E402
 import sync_status  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -61,8 +61,8 @@ def check_chezmoi_apply():
     waiting = [line[3:] for line in status.splitlines()
                if len(line) > 3 and line[0] == ' ' and line[1] not in ' R']
     if waiting:
-        problems.append(Problem(f'{plural(len(waiting), "dotfile change")} not applied yet: '
-                                f'{listing(["~/" + p for p in waiting])}', 'chezmoi apply', blocking=False))
+        problems.append(Problem(f'{plural(len(waiting), "dotfile change")} not applied yet:'
+                                f'{bullets(["~/" + p for p in waiting])}', 'chezmoi apply', blocking=False))
     return problems
 
 
