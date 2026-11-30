@@ -5,7 +5,11 @@
 # AI agents and Mise rewrite back into the Chezmoi dotfiles.
 set -euo pipefail
 
-ALL_STEPS=(apt flatpak firmware nvim tmux mise dotfiles)
+ALL_STEPS=(apt flatpak firmware nvim tmux ai mise dotfiles)
+# AI coding CLIs pinned in the dotfiles' Mise config. They ship often and are meant
+# to be kept current, so the `ai` step bumps them on every run instead of waiting
+# for a monthly --bump-mise. Tools not in your Mise config are ignored.
+AI_MISE_TOOLS=("npm:@openai/codex" "npm:@github/copilot")
 # Plain bash, so this works without coreutils on PATH.
 if [[ ${BASH_SOURCE[0]} == */* ]]; then SCRIPT_DIR=${BASH_SOURCE[0]%/*}; else SCRIPT_DIR=.; fi
 SCRIPT_DIR=$(cd "$SCRIPT_DIR" && pwd)
@@ -25,9 +29,13 @@ Upgrades, in order:
   firmware  fwupdmgr get-updates (report only; apply with: fwupdmgr update)
   nvim      Lazy.nvim plugin sync (updates lazy-lock.json in ~/.config/nvim)
   tmux      TPM plugin update
+  ai        bump the AI CLIs pinned in your dotfiles' Mise config (Codex, Copilot) to their
+            newest releases, after pulling newer dotfiles; then `agy update` (Antigravity).
+            Claude Code updates with APT.
   mise      mise outdated (report only; see --bump-mise)
   dotfiles  copy AI memory files and Mise lockfiles changed on this machine into your
-            Chezmoi dotfiles, so `chezmoi apply` doesn't stop on them (you commit them)
+            Chezmoi dotfiles, so `chezmoi apply` doesn't stop on them. Then offers to pull
+            newer dotfiles from GitHub, and to commit and push the copied files.
 
 Options:
   -y, --yes            Don't ask before APT upgrades
@@ -177,26 +185,60 @@ sync_dotfiles_before_bump() {
   fi
 }
 
-bump_mise_tools() {
+# Copy a bumped Mise config into the dotfiles. Returns 0 (saved), 1 (failed)
+# or 3 (nothing to save to: no Chezmoi, or it doesn't manage ~/.config/mise).
+save_mise_to_dotfiles() {
   local file
   local -a files=()
-  (cd "$HOME" && mise upgrade --bump) || return 1
   if ! command -v chezmoi >/dev/null; then
     log_warn "chezmoi not found; ~/.config/mise changes are not saved to your dotfiles."
-    return 0
+    return 3
   fi
   for file in "$HOME/.config/mise/config.toml" "$HOME/.config/mise/mise.lock"; do
     [[ -f $file ]] && chezmoi source-path "$file" >/dev/null 2>&1 && files+=("$file")
   done
   if (( ${#files[@]} == 0 )); then
     log_warn "Chezmoi doesn't manage ~/.config/mise; nothing to re-add."
-    return 0
+    return 3
   fi
   chezmoi re-add "${files[@]}" || return 1
   # mise.lock points npm and pipx tools to per-version lockfiles in locks/. A
   # bump creates new version folders there and deletes the old ones; `re-add`
   # sees neither, so capture them.
-  capture_dotfiles || return 1
+  capture_dotfiles "$@" || return 1
+}
+
+step_ai() {
+  local tool config="$HOME/.config/mise/config.toml" rc=0 ran=0
+  local -a tools=()
+  if command -v mise >/dev/null && [[ -f $config ]]; then
+    for tool in "${AI_MISE_TOOLS[@]}"; do
+      [[ $(<"$config") == *"\"$tool\""* ]] && tools+=("$tool")
+    done
+  fi
+  if (( ${#tools[@]} > 0 )); then
+    ran=1
+    # Pull first, so two machines don't both commit the same bump.
+    sync_dotfiles_before_bump || return 1
+    (cd "$HOME" && mise upgrade --bump "${tools[@]}") || return 1
+    # The dotfiles step offers to commit and push the result.
+    save_mise_to_dotfiles --no-hint || rc=$?
+    (( rc == 0 || rc == 3 )) || return 1
+  fi
+  # Antigravity updates itself; this just makes it current now rather than on its next run.
+  if command -v agy >/dev/null; then
+    ran=1
+    agy update || return 1
+  fi
+  (( ran )) || return 3
+}
+
+bump_mise_tools() {
+  local rc=0
+  (cd "$HOME" && mise upgrade --bump) || return 1
+  save_mise_to_dotfiles || rc=$?
+  (( rc != 3 )) || return 0
+  (( rc == 0 )) || return 1
   chezmoi git -- status --short || true
   # Stage only the Mise folder: `add -A` would also commit any stray unencrypted file in the
   # dotfiles source, such as a secret added without --encrypt.
@@ -204,14 +246,16 @@ bump_mise_tools() {
 }
 
 capture_dotfiles() {
-  python3 "$SCRIPT_DIR/chezmoi_capture.py"
+  python3 "$SCRIPT_DIR/chezmoi_capture.py" "$@"
 }
 
 step_dotfiles() {
   command -v chezmoi >/dev/null || return 3
   local source
   source=$(chezmoi source-path 2>/dev/null) && [[ -d $source/.git ]] || return 3
-  capture_dotfiles || return 1
+  capture_dotfiles --no-hint || return 1
+  # Asks before pulling, committing or pushing; without a terminal it only prints the commands.
+  python3 "$SCRIPT_DIR/sync_status.py" dotfiles --ask || return 1
 }
 
 main() {

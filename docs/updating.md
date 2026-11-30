@@ -4,8 +4,9 @@ There are only two jobs:
 
 | How often | Job | Command |
 | :--- | :--- | :--- |
-| Every week | Update apps and the system | `update` |
+| Every week (or every day, if you like) | Update apps, the system and your AI tools | `update` |
 | About once a month | Move to newer versions of the tools you've locked to a version | see [Monthly](#monthly-newer-dev-tools) |
+| Whenever something seems off | Find out what's out of date or out of step, and how to fix it | `mise run doctor` |
 
 Everything else updates itself or is covered below under [When something goes wrong](#when-something-goes-wrong).
 
@@ -18,11 +19,14 @@ Everything else updates itself or is covered below under [When something goes wr
 3. When asked, type your password.
 4. APT shows what it's about to upgrade and asks `Do you want to continue? [Y/n]`. Press Enter.
 5. Wait for it to finish. Each step starts with a `==>` line, and a `==> Summary` at the end shows which steps were ok, skipped or failed. A failed step doesn't stop the later ones.
-6. Read the end of the output:
+6. Near the end, the `dotfiles` step may ask up to three questions. Answering `y` to each is the normal choice:
+   - `Pull them now with chezmoi update?`: another machine pushed dotfiles changes. Pulling gets them.
+   - `Commit and push them?`: lists the files `update` saved to your dotfiles (AI memory files, your AI tool bumps, Mise lock files). Saying yes sends them to GitHub for your other machines. See [Save the dotfiles changes](#save-the-dotfiles-changes).
+   - `Push them now?`: you have dotfiles commits that never reached GitHub.
+7. Read the end of the output:
    - **Firmware updates listed?** Install them when you're ready to reboot: `fwupdmgr update`.
    - **Dev tools listed as outdated?** That's only a report. See [Monthly](#monthly-newer-dev-tools) when you want them.
-   - **A `chezmoi git` command printed?** Do [Save the dotfiles changes](#save-the-dotfiles-changes) next.
-7. If the kernel was updated, reboot when convenient.
+8. If the kernel was updated, reboot when convenient.
 
 That's it. A snapshot is taken before and after every APT upgrade, so a bad update can be undone (see [Undo a bad system update](#undo-a-bad-system-update)).
 
@@ -37,8 +41,9 @@ It runs these steps in order:
 | `firmware` | Lists firmware updates. It never installs them. |
 | `nvim` | Updates Neovim plugins and `~/.config/nvim/lazy-lock.json` |
 | `tmux` | Updates tmux plugins |
-| `mise` | Lists dev tools that have newer versions. It changes nothing. |
-| `dotfiles` | Copies files this machine changed (AI memory files, Mise lock files) into your dotfiles, so applying your dotfiles later doesn't stop on them |
+| `ai` | Keeps your AI tools current. Codex and Copilot are pinned in your dotfiles' Mise config, so it bumps them to the newest release (pulling newer dotfiles first) and saves the change to your dotfiles. Then it runs `agy update`. Claude Code is updated by the `apt` step. |
+| `mise` | Lists other dev tools that have newer versions. It changes nothing. |
+| `dotfiles` | Copies files this machine changed (AI memory files, Mise lock files) into your dotfiles, so applying your dotfiles later doesn't stop on them. Then it offers to pull, commit and push. |
 
 Handy options:
 
@@ -53,11 +58,11 @@ update --help                     # list every option
 
 ### Save the dotfiles changes
 
-If the `dotfiles` step copied anything, it prints a `chezmoi git` command at the end. Run that exact command to commit those files, then send them to GitHub so your other machines get them:
+The `dotfiles` step lists the files `update` saved to your dotfiles and asks `Commit and push them?`. Answer `y`, and your other machines get them on their next `update` or `chezmoi update`.
 
-```bash
-chezmoi git -- push
-```
+It only commits files `update` itself manages: AI memory files, Mise lock folders, and your Mise `config.toml` and `mise.lock`. Anything else you changed in your dotfiles is listed as "left for you", and never committed for you. Review those with `chezmoi git -- status`.
+
+If you answer `n`, or `update` runs without a terminal, it prints the commands to run instead. Running `update --only dotfiles` later asks again.
 
 If two machines change the same memory file before either one saves, the one that saves last wins.
 
@@ -65,7 +70,7 @@ New Claude projects aren't synced until you add them. The step lists any new pro
 
 ## Monthly: newer dev tools
 
-Your dev tools (uv, Node, Rust, Codex, Copilot and the rest) are pinned in your dotfiles' Mise config.
+Your dev tools (uv, Node, Rust and the rest) are pinned in your dotfiles' Mise config. Codex and Copilot are pinned there too, but `update` already keeps them current, so you don't need to bump those here.
 
 ### Bump all of them
 
@@ -206,29 +211,31 @@ This repo pins the apps it downloads directly (Arduino IDE, Saleae Logic, the Ne
 
 ## Antigravity CLI (`agy`)
 
-`agy` updates itself in the background. You don't need to do anything.
+`agy` updates itself in the background, and `update` runs `agy update` too. You don't need to do anything.
 
 - Update right now: `agy update`
 - See what changed: `agy changelog` (or `/changelog` inside `agy`)
 - Turn self-updates off: `export AGY_CLI_DISABLE_AUTO_UPDATE=true`
 
-`update` doesn't touch `agy`, and `mise run apply` won't undo a self-update. The `antigravity_cli` pin only sets the version a freshly built machine starts with. To raise it, run `mise run pins --bump antigravity_cli` and follow [Monthly: newer pinned downloads](#monthly-newer-pinned-downloads).
+The `antigravity_cli` pin in this repo only sets the version a freshly built machine starts with. `mise run apply` never rolls `agy` back: if the installed `agy` is already at or past the pin, `apply` leaves it alone and says so. To raise the starting version, run `mise run pins --bump antigravity_cli` and follow [Monthly: newer pinned downloads](#monthly-newer-pinned-downloads).
 
 ## When something goes wrong
 
-### "These files changed since Chezmoi last wrote them"
+Start with:
 
-`mise run apply` stops with this message when a file it manages was edited outside your dotfiles (often by an app's installer). It names the files. For each one:
+```bash
+mise run doctor
+```
 
-1. See what's different:
+It checks this repo and your dotfiles against GitHub, files that would stop `apply`, a pending restart, firmware, dev tools and this repo's pins. It changes nothing. Each problem is marked `FIX` (needs doing) or `tip` (when you have time), followed by the command that fixes it.
 
-   ```bash
-   chezmoi diff ~/.bashrc
-   ```
+### "'chezmoi apply' would stop to ask about these files"
 
-   Lines starting with `-` are in the file now and would be removed. Lines starting with `+` would be added.
+`mise run apply` stops with a message like this when a file it manages was edited outside your dotfiles (often by an app's installer). The message names each file and shows what changed in it: lines starting with `-` are in the file now and would be removed, and lines starting with `+` would be added. (Files that are encrypted in your dotfiles aren't shown. See them with `chezmoi diff ~/<file>`.)
 
-2. Pick one:
+1. Read what changed for each file.
+
+2. Pick one, using the commands the message prints for that file:
    - **Throw away the local change** (the usual choice when an installer added something you don't need):
 
      ```bash
@@ -245,6 +252,15 @@ This repo pins the apps it downloads directly (Arduino IDE, Saleae Logic, the Ne
      ```
 
 3. Run `mise run apply` again.
+
+### "This repo is out of step"
+
+Before `mise run apply` or `mise run role` changes anything, it checks this repo. It warns when the repo is behind GitHub, has uncommitted changes, or isn't on `main`, prints the fix for each, and asks `Go on anyway?`.
+
+- **Not sure?** Answer `n`, run the fixes it printed (usually `git -C ~/github/pop-os-system-build pull --rebase --autostash`), then run `apply` again.
+- **Testing a branch or your own edits on purpose?** Answer `y`.
+
+`mise run plan` shows the same warning but never asks, because it changes nothing. To skip the check, for example in a script, set `POP_SKIP_REPO_CHECK=1`.
 
 ### Undo a bad system update
 

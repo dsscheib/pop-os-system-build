@@ -8,6 +8,9 @@ to change it, so `chezmoi apply` prompts (and fails with EOF under --no-tty).
 
 Targets built by a modify_ script are the exception: chezmoi reruns the script
 on the file as it is now, without asking, so they are left out.
+
+With --explain, print a message instead that shows what changed in each file
+(from `chezmoi diff`) and the two commands that settle it.
 """
 import os
 from pathlib import Path
@@ -39,11 +42,73 @@ def prompting(paths, lookup=None):
     return [path for path in paths if not lookup(path).startswith('modify_')]
 
 
+DIFF_LINES = 40
+# Lines of `chezmoi diff` that describe the file rather than show its contents.
+DIFF_HEADERS = ('diff --git', 'index ', '--- ', '+++ ', 'old mode', 'new mode', 'new file mode',
+                'deleted file mode', 'similarity', 'rename ')
+
+
+def chezmoi_diff(path):
+    """What `chezmoi apply` would change in ~/`path`, or None if chezmoi can't say."""
+    result = subprocess.run(['chezmoi', 'diff', '--no-pager', '--color', 'false',
+                             str(Path(os.environ['HOME']) / path)],
+                            text=True, capture_output=True, check=False)
+    return result.stdout if result.returncode == 0 else None
+
+
+def describe(path, diff_text, source):
+    """Lines describing one changed file: what changed, and the two ways out."""
+    target = f'~/{path}'
+    lines = [target]
+    if 'encrypted_' in source:
+        # Never print decrypted secrets.
+        lines.append(f'  (Encrypted in your dotfiles, so not shown here. See it with: chezmoi diff {target})')
+    elif diff_text is None:
+        lines.append(f"  (Couldn't show the difference. See it with: chezmoi diff {target})")
+    else:
+        body = []
+        for line in diff_text.splitlines():
+            if line.startswith(DIFF_HEADERS):
+                continue
+            body.append('  ...' if line.startswith('@@') else f'  {line}')
+        if not any(line.strip() not in ('', '...') for line in body):
+            lines.append('  (Only its permissions differ.)')
+        else:
+            lines.extend(body[:DIFF_LINES])
+            if len(body) > DIFF_LINES:
+                lines.append(f'  ... and {len(body) - DIFF_LINES} more lines. See them all with: chezmoi diff {target}')
+    lines.append(f'  Drop the local change and use your dotfiles: chezmoi apply --force {target}')
+    lines.append(f'  Keep the local change and save it to your dotfiles: chezmoi re-add {target}')
+    return lines
+
+
+def explain(paths, diff=None, lookup=None):
+    """A message that shows what changed in each file and how to settle it."""
+    diff = diff or chezmoi_diff
+    lookup = lookup or source_name
+    lines = ["'chezmoi apply' would stop to ask about these files, because something on this "
+             "computer changed them after Chezmoi last wrote them.",
+             "In each difference below, '-' lines are in the file now and would be removed, "
+             "and '+' lines would be added.", '']
+    for path in paths:
+        lines.extend(describe(path, diff(path), lookup(path)))
+        lines.append('')
+    lines.append('Usually a program (often an installer) added something you already have in '
+                 'your dotfiles, so dropping the local change is right. If you made the change on '
+                 'purpose, keep it, then commit and push your dotfiles. Then run this again.')
+    return '\n'.join(lines)
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
+    if args not in ([], ['--explain']):
+        raise SystemExit('Usage: chezmoi status | chezmoi_conflicts.py [--explain]')
+    paths = prompting(conflicts(sys.stdin.read()))
     if args:
-        raise SystemExit('Usage: chezmoi status | chezmoi_conflicts.py')
-    for path in prompting(conflicts(sys.stdin.read())):
+        if paths:
+            print(explain(paths))
+        return 0
+    for path in paths:
         print(path)
     return 0
 

@@ -30,6 +30,10 @@ run = "bash ./scripts/check.sh"
 description = "Upgrade APT, Flatpak, Neovim and tmux plugins; report firmware and Mise tool updates"
 run = "bash ./scripts/update.sh"
 
+[tasks.doctor]
+description = "Say what on this computer is out of step, and the command that fixes each thing (changes nothing)"
+run = "python3 ./scripts/doctor.py"
+
 [tasks.pins]
 description = "Check this repo's pinned downloads and versions for updates (--bump NAME to update one)"
 run = "python3 ./scripts/check_pins.py"

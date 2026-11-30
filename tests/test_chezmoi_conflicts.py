@@ -71,5 +71,47 @@ class ChezmoiConflictsTests(unittest.TestCase):
             chezmoi_conflicts.main(['extra'])
 
 
+    def test_explain_shows_the_change_and_both_commands(self):
+        diff = """diff --git a/.bashrc b/.bashrc
+index 1947862..e5fd5b8 100664
+--- a/.bashrc
++++ b/.bashrc
+@@ -100,5 +100,3 @@ # ---
+ show_banner
+-
+-export STM32_PRG_PATH=/opt/st/bin
+"""
+        message = chezmoi_conflicts.explain(['.bashrc'], diff=lambda p: diff, lookup=lambda p: 'dot_bashrc')
+        self.assertIn('-export STM32_PRG_PATH=/opt/st/bin', message)
+        self.assertNotIn('index 1947862', message)  # File headers are noise here.
+        self.assertIn('chezmoi apply --force ~/.bashrc', message)
+        self.assertIn('chezmoi re-add ~/.bashrc', message)
+
+    def test_explain_never_shows_encrypted_files(self):
+        message = chezmoi_conflicts.explain(
+            ['.config/rclone/gdrive-oauth.env'],
+            diff=lambda p: '-GDRIVE_CLIENT_SECRET=hunter2\n',
+            lookup=lambda p: 'encrypted_private_gdrive-oauth.env.age')
+        self.assertNotIn('hunter2', message)
+        self.assertIn('Encrypted in your dotfiles', message)
+
+    def test_explain_reports_permission_only_and_long_changes(self):
+        mode_only = 'diff --git a/x b/x\nold mode 040755\nnew mode 040775\n'
+        long_diff = ''.join(f'+line {n}\n' for n in range(100))
+        diffs = {'.config/systemd/user': mode_only, '.big': long_diff, '.gone': None}
+        message = chezmoi_conflicts.explain(list(diffs), diff=diffs.get, lookup=lambda p: 'dot_x')
+        self.assertIn('(Only its permissions differ.)', message)
+        self.assertIn('+line 39', message)
+        self.assertNotIn('+line 40', message)
+        self.assertIn('and 60 more lines', message)
+        self.assertIn("Couldn't show the difference. See it with: chezmoi diff ~/.gone", message)
+
+    def test_explain_flag_prints_nothing_without_conflicts(self):
+        with mock.patch('sys.stdin', io.StringIO(' M .bashrc\n')), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(chezmoi_conflicts.main(['--explain']), 0)
+        self.assertEqual(out.getvalue(), '')
+        with self.assertRaises(SystemExit):
+            chezmoi_conflicts.main(['--bogus'])
+
 if __name__ == '__main__':
     unittest.main()

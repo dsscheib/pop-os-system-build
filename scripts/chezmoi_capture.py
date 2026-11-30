@@ -85,18 +85,32 @@ def plan(home):
     return outermost(add), outermost(forget), untracked, anchors
 
 
-def commit_hint(anchors):
-    """A command that stages only the captured areas, never stray files elsewhere in the source."""
+def source_areas(home, anchors=None):
+    """Captured areas the dotfiles manage, as paths relative to the Chezmoi source."""
+    if anchors is None:
+        anchors = [str(Path(home) / anchor) for anchor, _ in AREAS
+                   if chezmoi('source-path', str(Path(home) / anchor), check=False).returncode == 0]
+    if not anchors:
+        return []
     root = Path(chezmoi('source-path').stdout.strip())
-    paths = [str(Path(chezmoi('source-path', anchor).stdout.strip()).relative_to(root))
-             for anchor in anchors]
-    return (f"Commit when ready: chezmoi git -- add {' '.join(paths)} && "
+    return [str(Path(chezmoi('source-path', anchor).stdout.strip()).relative_to(root))
+            for anchor in anchors]
+
+
+def commit_hint_for(areas):
+    """A command that stages only the captured areas, never stray files elsewhere in the source."""
+    return (f"Commit when ready: chezmoi git -- add {' '.join(areas)} && "
             "chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' && chezmoi git -- push")
+
+
+def commit_hint(anchors):
+    return commit_hint_for(source_areas(None, anchors))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--dry-run', action='store_true', help='Only list what would be captured')
+    parser.add_argument('--no-hint', action='store_true', help="Don't print the commit command")
     args = parser.parse_args(argv)
     home = Path(os.environ['HOME'])
     try:
@@ -107,7 +121,8 @@ def main(argv=None):
                 chezmoi('add', *add)
             if forget:
                 chezmoi('forget', '--force', *forget)
-            hint = commit_hint(anchors)
+            if not args.no_hint:
+                hint = commit_hint(anchors)
     except subprocess.CalledProcessError as error:
         print(f'chezmoi {" ".join(error.cmd[2:3])} failed: {error.stderr.strip()}', file=sys.stderr)
         return 1
