@@ -14,6 +14,13 @@ BOOTSTRAP = REPO / 'bootstrap.sh'
 ANSIBLE_DIR = REPO / 'ansible'
 
 
+def project_yaml_files():
+    # ansible/.ansible holds collections that local Ansible tools install; it is
+    # gitignored third-party code, not part of this project.
+    return sorted(path for path in ANSIBLE_DIR.rglob('*.yml')
+                  if '.ansible' not in path.relative_to(ANSIBLE_DIR).parts)
+
+
 class BootstrapAndV2FoundationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='pop-v2-test-')
@@ -282,7 +289,7 @@ install_mise
             self.assertIn('--check', mise_lines)
 
     def test_ansible_yaml_files_parse_cleanly(self):
-        yaml_files = sorted(ANSIBLE_DIR.rglob('*.yml'))
+        yaml_files = project_yaml_files()
         self.assertTrue(yaml_files)
         for path in yaml_files:
             with self.subTest(path=path.relative_to(REPO)):
@@ -309,7 +316,7 @@ install_mise
             self.assertTrue((ANSIBLE_DIR / 'roles' / role_name / 'tasks/main.yml').is_file())
 
     def test_ansible_yaml_line_lengths(self):
-        for path in sorted(ANSIBLE_DIR.rglob('*.yml')):
+        for path in project_yaml_files():
             for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
                 self.assertLessEqual(
                     len(line),

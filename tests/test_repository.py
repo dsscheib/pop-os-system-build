@@ -352,6 +352,9 @@ for name in ('STM32CubeMX', 'bin/STM32_Programmer_CLI', 'bin/STM32CubeProgrammer
     executable.chmod(0o755)
 if os.environ['TEST_COPY_RUNTIME'] == 'yes':
     shutil.copytree('jre', target / os.environ['TEST_RUNTIME'])
+# CubeProgrammer's real post-install appends this line.
+with open(Path(os.environ['HOME'], '.bashrc'), 'a') as bashrc:
+    bashrc.write(f'\\nexport STM32_PRG_PATH={target}/bin')
 PY
 '''
                     with zipfile.ZipFile(archive, 'w') as container:
@@ -362,6 +365,9 @@ PY
                     target = fixture / 'installed'
                     target.mkdir()
                     (target / 'keep').write_text('working')
+                    bashrc = fixture / 'home/.bashrc'
+                    bashrc.parent.mkdir()
+                    bashrc.write_text('# managed by Chezmoi\n')
                     result = self.bash('''
 st_preflight() { require_commands python3 sha256sum realpath find mktemp; }
 eval "$(declare -f begin_install | sed '1s/begin_install/original_begin_install/')"
@@ -379,6 +385,8 @@ main "$1"
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertTrue(target.is_symlink())
                         self.assertTrue(os.access(target / runtime / 'bin/java', os.X_OK))
+                        if script == 'install_stm32_cube_prog.sh':
+                            self.assertEqual(bashrc.read_text(), '# managed by Chezmoi\n')
                     else:
                         self.assertNotEqual(result.returncode, 0)
                         self.assertIn('Required executable missing', result.stderr)
