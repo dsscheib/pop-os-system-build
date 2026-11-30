@@ -17,6 +17,7 @@
     group: root
     mode: "0644"
   become: true
+  notify: Update toolchains APT cache
 
 - name: Remove legacy LLVM APT source list
   ansible.builtin.file:
@@ -59,6 +60,8 @@
 
 - name: Install versioned LLVM toolchain packages
   ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ ((llvm_packages | first) ~ '-' ~ (toolchains_llvm_major.stdout | trim)) not in (ansible_facts.packages | default({})) }}"
     name: "{{ llvm_packages | map('regex_replace', '$', '-' ~ (toolchains_llvm_major.stdout | trim)) | list }}"
     state: present
   become: true

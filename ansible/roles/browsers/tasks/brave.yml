@@ -19,6 +19,7 @@
     group: root
     mode: "0644"
   become: true
+  notify: Update browsers APT cache
 
 # Brave's manual install steps create these; a second source for the same repo
 # with a different Signed-By makes apt refuse to update.
@@ -48,6 +49,15 @@
   become: true
   notify: Update browsers APT cache
 
+- name: Limit the brave APT repository to its own packages
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: pop-brave
+    apt_origin_pin_origin: brave-browser-apt-release.s3.brave.com
+    apt_origin_pin_packages:
+      - brave-*
+
 - name: Flush browsers handlers before installing Brave
   ansible.builtin.meta: flush_handlers
 
@@ -58,6 +68,8 @@
 
 - name: Install Brave
   ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'brave-browser' not in (ansible_facts.packages | default({})) }}"
     name: brave-browser
     state: present
   become: true

@@ -1,0 +1,28 @@
+---
+# Limit what a vendor APT repository can supply. Its own packages keep normal
+# priority; anything else it offers ranks below the distribution, so a vendor
+# repository can never replace a system package during an upgrade.
+# Imported with `ansible.builtin.import_role` (static), like prune_versions.
+#
+# Variables:
+#   apt_origin_pin_name      file name under /etc/apt/preferences.d
+#   apt_origin_pin_origin    the repository's host name (APT "origin")
+#   apt_origin_pin_packages  package names or globs this repository is for
+
+- name: Limit which packages this APT repository supplies - {{ apt_origin_pin_origin }}
+  ansible.builtin.copy:
+    content: |
+      # Managed by pop-os-system-build. Only these packages may come from
+      # {{ apt_origin_pin_origin }}; anything else it offers ranks below the distribution.
+      Package: {{ apt_origin_pin_packages | join(' ') }}
+      Pin: origin {{ apt_origin_pin_origin }}
+      Pin-Priority: 500
+
+      Package: *
+      Pin: origin {{ apt_origin_pin_origin }}
+      Pin-Priority: 100
+    dest: "/etc/apt/preferences.d/{{ apt_origin_pin_name }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true

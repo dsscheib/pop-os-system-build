@@ -1,4 +1,13 @@
 ---
+# The major is picked from apt-cache, so the cache must be current first (a
+# cleared or stale cache picks an old major or none at all).
+- name: Refresh the APT cache before choosing a GCC major
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+  changed_when: false
+
 - name: Determine newest installable native GCC/G++ major
   ansible.builtin.command:
     argv:

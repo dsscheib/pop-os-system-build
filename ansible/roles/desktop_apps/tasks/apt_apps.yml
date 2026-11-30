@@ -24,6 +24,7 @@
         group: root
         mode: "0644"
       become: true
+      notify: Update desktop_apps APT cache
 
     - name: Remove legacy VS Code APT source list
       ansible.builtin.file:
@@ -48,6 +49,16 @@
       become: true
       notify: Update desktop_apps APT cache
 
+    - name: Limit the vscode APT repository to its own packages
+      ansible.builtin.import_role:
+        name: apt_origin_pin
+      vars:
+        apt_origin_pin_name: pop-vscode
+        apt_origin_pin_origin: packages.microsoft.com
+        apt_origin_pin_packages:
+          - code
+          - code-insiders
+
     - name: Flush desktop_apps handlers before installing VS Code
       ansible.builtin.meta: flush_handlers
 
@@ -58,6 +69,8 @@
 
     - name: Install VS Code package
       ansible.builtin.apt:
+        # A source written by an interrupted run never got its package list: refresh first.
+        update_cache: "{{ 'code' not in (ansible_facts.packages | default({})) }}"
         name: code
         state: present
       become: true
@@ -117,6 +130,7 @@
             owner: root
             group: root
             mode: "0644"
+          notify: Update desktop_apps APT cache
       always:
         - name: Remove temporary KiCad PPA signing key workspace
           ansible.builtin.file:
@@ -174,6 +188,8 @@
 
     - name: Install KiCad package
       ansible.builtin.apt:
+        # A source written by an interrupted run never got its package list: refresh first.
+        update_cache: "{{ 'kicad' not in (ansible_facts.packages | default({})) }}"
         name: kicad
         state: present
       become: true

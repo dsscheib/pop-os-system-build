@@ -31,6 +31,7 @@
     group: root
     mode: "0644"
   become: true
+  notify: Update system APT cache
 
 - name: Remove legacy GitHub CLI APT source list
   ansible.builtin.file:
@@ -55,6 +56,15 @@
   become: true
   notify: Update system APT cache
 
+- name: Limit the github-cli APT repository to its own packages
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: pop-github-cli
+    apt_origin_pin_origin: cli.github.com
+    apt_origin_pin_packages:
+      - gh
+
 - name: Flush system handlers before installing GitHub CLI
   ansible.builtin.meta: flush_handlers
 
@@ -65,6 +75,8 @@
 
 - name: Install GitHub CLI package
   ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'gh' not in (ansible_facts.packages | default({})) }}"
     name: gh
     state: present
   become: true

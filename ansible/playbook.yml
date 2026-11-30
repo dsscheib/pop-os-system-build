@@ -23,6 +23,14 @@
       tags:
         - always
 
+    # Vendor installs refresh the APT cache first when their package is missing, so a
+    # repository added by an interrupted run still gets its package list.
+    - name: Read installed APT packages
+      ansible.builtin.package_facts:
+        manager: apt
+      tags:
+        - always
+
     - name: Verify the Btrfs layout Snapper needs, before anything changes
       ansible.builtin.include_role:
         name: snapper

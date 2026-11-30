@@ -17,6 +17,7 @@
     group: root
     mode: "0644"
   become: true
+  notify: Update browsers APT cache
 
 - name: Remove legacy Mozilla APT source list
   ansible.builtin.file:
@@ -41,17 +42,17 @@
   become: true
   notify: Update browsers APT cache
 
-- name: Pin Mozilla APT packages priority
-  ansible.builtin.copy:
-    content: |
-      Package: firefox*
-      Pin: origin packages.mozilla.org
-      Pin-Priority: 1000
-    dest: /etc/apt/preferences.d/mozilla
-    owner: root
-    group: root
-    mode: "0644"
-  become: true
+# Only Developer Edition comes from Mozilla. `firefox*` used to rank Mozilla's
+# stock Firefox above the distribution's, which would replace Pop's Firefox if
+# Pop ever stopped pinning its own.
+- name: Limit the Mozilla APT repository to Firefox Developer Edition
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: mozilla
+    apt_origin_pin_origin: packages.mozilla.org
+    apt_origin_pin_packages:
+      - firefox-devedition*
 
 - name: Flush browsers handlers before installing Firefox Developer Edition
   ansible.builtin.meta: flush_handlers
@@ -63,6 +64,8 @@
 
 - name: Install Firefox Developer Edition
   ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'firefox-devedition' not in (ansible_facts.packages | default({})) }}"
     name: firefox-devedition
     state: present
   become: true

@@ -1206,5 +1206,68 @@ main "$1"
         )
 
 
+    def test_vendor_apt_repositories_supply_only_their_own_packages(self):
+        # apt.llvm.org and the KiCad PPA are left out on purpose: LLVM's libraries share
+        # names with Ubuntu's, and the KiCad PPA is meant to replace Ubuntu's kicad.
+        expected = {
+            'browsers/tasks/firefox.yml': ('packages.mozilla.org', ['firefox-devedition*']),
+            'browsers/tasks/chrome.yml': ('dl.google.com', ['google-chrome-*']),
+            'browsers/tasks/brave.yml': ('brave-browser-apt-release.s3.brave.com', ['brave-*']),
+            'system/tasks/main.yml': ('cli.github.com', ['gh']),
+            'desktop_apps/tasks/apt_apps.yml': ('packages.microsoft.com', ['code', 'code-insiders']),
+            'ai_agents/tasks/main.yml': ('downloads.claude.ai', ['claude-code']),
+        }
+
+        def tasks(items):
+            for task in items or []:
+                yield task
+                yield from tasks(task.get('block'))
+
+        for path, (origin, packages) in expected.items():
+            with self.subTest(path=path):
+                items = yaml.safe_load((REPO / 'ansible/roles' / path).read_text())
+                pins = [t['vars'] for t in tasks(items)
+                        if t.get('ansible.builtin.import_role', {}).get('name') == 'apt_origin_pin']
+                self.assertEqual([(p['apt_origin_pin_origin'], p['apt_origin_pin_packages']) for p in pins],
+                                 [(origin, packages)])
+        role = (REPO / 'ansible/roles/apt_origin_pin/tasks/main.yml').read_text()
+        self.assertIn('Pin-Priority: 500', role)
+        self.assertIn('Package: *\n      Pin: origin {{ apt_origin_pin_origin }}\n      Pin-Priority: 100', role)
+        self.assertNotIn('Package: firefox*', (REPO / 'ansible/roles/browsers/tasks/firefox.yml').read_text())
+
+    def test_vendor_apt_caches_refresh_on_key_changes_and_before_first_installs(self):
+        # (file, signing-key task, install task, package): a changed key refreshes the cache,
+        # and a missing package refreshes it first, in case an earlier run stopped after
+        # writing the source but before its cache update.
+        repos = [
+            ('system/tasks/main.yml', 'Download GitHub CLI APT signing key', 'Install GitHub CLI package', "'gh'"),
+            ('toolchains/tasks/llvm.yml', 'Download LLVM APT signing key', 'Install versioned LLVM toolchain packages',
+             'llvm_packages | first'),
+            ('browsers/tasks/firefox.yml', 'Download Mozilla APT signing key', 'Install Firefox Developer Edition',
+             "'firefox-devedition'"),
+            ('browsers/tasks/chrome.yml', 'Download Google Chrome APT signing key', 'Install Google Chrome stable',
+             "'google-chrome-stable'"),
+            ('browsers/tasks/brave.yml', 'Download Brave APT signing key', 'Install Brave', "'brave-browser'"),
+            ('desktop_apps/tasks/apt_apps.yml', 'Download VS Code APT signing key', 'Install VS Code package', "'code'"),
+            ('desktop_apps/tasks/apt_apps.yml', 'Install verified KiCad PPA signing key', 'Install KiCad package', "'kicad'"),
+            ('ai_agents/tasks/main.yml', 'Download Claude Code APT signing key', 'Install claude-code package',
+             "'claude-code'"),
+        ]
+
+        def tasks(items):
+            for task in items or []:
+                yield task
+                yield from tasks(task.get('block'))
+
+        for path, key_name, install_name, package in repos:
+            with self.subTest(path=path, install=install_name):
+                found = {t.get('name'): t for t in tasks(yaml.safe_load((REPO / 'ansible/roles' / path).read_text()))}
+                self.assertIn('APT cache', found[key_name].get('notify', ''))
+                update = found[install_name]['ansible.builtin.apt']['update_cache']
+                self.assertIn(package, update)
+                self.assertIn('not in (ansible_facts.packages', update)
+        play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
+        self.assertIn('ansible.builtin.package_facts', [next(iter(set(t) - {'name', 'tags'})) for t in play['pre_tasks']])
+
 if __name__ == '__main__':
     unittest.main()
