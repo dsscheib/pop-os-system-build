@@ -141,9 +141,43 @@ class MergeLazyLockTests(unittest.TestCase):
         local_text = mll.format_lazy_lock({'a': {'commit': 'local-edit'}})
         (dest / 'lazy-lock.json').write_text(local_text)
 
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(RuntimeError):
             mll.sync_repo(str(remote), str(dest), ref='nonexistent-ref')
         self.assertEqual((dest / 'lazy-lock.json').read_text(), local_text)
+
+    def test_branch_ref_follows_the_remote_branch_and_clearing_it_returns_to_default(self):
+        remote = self.root / 'remote.git'
+        work = self.root / 'work'
+        subprocess.run(['git', 'init', '--bare', '-b', 'main', str(remote)], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', str(remote), str(work)], check=True, capture_output=True)
+        _git(work, 'config', 'user.name', 'Test')
+        _git(work, 'config', 'user.email', 'test@example.com')
+        (work / 'lazy-lock.json').write_text(mll.format_lazy_lock({'a': {'commit': 'c1'}}))
+        _git(work, 'add', 'lazy-lock.json')
+        _git(work, 'commit', '-m', 'c1')
+        _git(work, 'push', 'origin', 'main')
+        _git(work, 'checkout', '-b', 'v6')
+        _git(work, 'commit', '--allow-empty', '-m', 'v6 c1')
+        _git(work, 'push', 'origin', 'v6')
+
+        # A non-default branch works on the first clone (no local branch exists yet).
+        dest = self.root / 'nvim'
+        first = mll.sync_repo(str(remote), str(dest), ref='v6')
+        self.assertEqual(first['head'], _git(work, 'rev-parse', 'HEAD').stdout.strip())
+
+        # When the branch moves upstream, plan says so and apply follows it.
+        _git(work, 'commit', '--allow-empty', '-m', 'v6 c2')
+        _git(work, 'push', 'origin', 'v6')
+        upstream = _git(work, 'rev-parse', 'HEAD').stdout.strip()
+        self.assertTrue(mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)['changed'])
+        moved = mll.sync_repo(str(remote), str(dest), ref='v6')
+        self.assertEqual((moved['changed'], moved['head']), (True, upstream))
+        self.assertFalse(mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)['changed'])
+
+        # Clearing the ref goes back to following main.
+        back = mll.sync_repo(str(remote), str(dest))
+        self.assertEqual(back['head'], _git(work, 'rev-parse', 'main').stdout.strip())
+        self.assertEqual(_git(dest, 'symbolic-ref', '--short', 'HEAD').stdout.strip(), 'main')
 
     def test_check_mode_handles_commit_sha_annotated_tag_and_non_default_branch(self):
         remote = self.root / 'remote.git'

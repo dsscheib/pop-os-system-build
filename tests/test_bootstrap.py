@@ -319,6 +319,16 @@ install_mise
                        stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertFalse(any(c.startswith('python3') for c in log.read_text().splitlines()))
 
+    def test_environment_never_reaches_the_on_disk_fact_cache(self):
+        # ansible.cfg caches facts on disk; env facts would store every exported variable there.
+        play = yaml.safe_load((ANSIBLE_DIR / 'playbook.yml').read_text())[0]
+        self.assertIn('!env', play['gather_subset'])
+        for path in project_yaml_files():
+            with self.subTest(path=path.relative_to(REPO)):
+                text = path.read_text()
+                self.assertNotIn("ansible_facts['env']", text)
+                self.assertNotIn('ansible_env', text)
+
     def test_ansible_yaml_files_parse_cleanly(self):
         yaml_files = project_yaml_files()
         self.assertTrue(yaml_files)

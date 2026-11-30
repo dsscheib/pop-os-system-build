@@ -4,6 +4,10 @@
   connection: local
   become: false
   gather_facts: true
+  # Facts are cached on disk (ansible.cfg); never put the environment there.
+  gather_subset:
+    - all
+    - "!env"
 
   pre_tasks:
     - name: Verify supported OS, architecture, and non-root execution
@@ -77,7 +81,7 @@
           - which
           - herdr
       environment:
-        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+        PATH: "{{ workstation_path }}"
       register: playbook_herdr_which
       check_mode: false
       changed_when: false
@@ -102,7 +106,7 @@
               - "{{ playbook_herdr_which.stdout | trim }}"
               - --skill
           environment:
-            PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+            PATH: "{{ workstation_path }}"
           register: playbook_herdr_skill
           changed_when: false
 
@@ -135,7 +139,7 @@
                   - config
                   - check
               environment:
-                PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+                PATH: "{{ workstation_path }}"
               register: playbook_herdr_config_check
               changed_when: false
           rescue:
@@ -155,7 +159,7 @@
               - which
               - "{{ item.cli }}"
           environment:
-            PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+            PATH: "{{ workstation_path }}"
           loop: "{{ herdr_agent_integrations }}"
           register: playbook_agent_clis
           check_mode: false
@@ -170,7 +174,7 @@
               - install
               - "{{ item.item.target }}"
           environment:
-            PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+            PATH: "{{ workstation_path }}"
           loop: "{{ playbook_agent_clis.results }}"
           register: playbook_herdr_integrations
           changed_when: false

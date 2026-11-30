@@ -50,12 +50,33 @@ def _git(repo_dir, *args, check=True):
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
 
 
+def _resolve_ref(dest, ref):
+    """The commit `ref` names after a fetch: a remote branch first, then a tag, then a commit.
+
+    A bare branch name would resolve to the local branch, which `git fetch` never
+    moves (and which doesn't exist at all for a non-default branch after a clone).
+    """
+    for candidate in (f'refs/remotes/origin/{ref}', f'refs/tags/{ref}', ref):
+        result = _git(dest, 'rev-parse', '--verify', '--quiet', f'{candidate}^{{commit}}', check=False)
+        if result.returncode == 0:
+            return result.stdout.strip()
+    raise RuntimeError(f'nvim_config_ref {ref!r} is not a branch, tag or commit of {dest}\'s origin')
+
+
 def _sync_update(dest, ref):
     if ref:
+        _git(dest, 'fetch', '--tags', 'origin')
+        _git(dest, 'checkout', '--detach', _resolve_ref(dest, ref))
+        return
+    if _git(dest, 'symbolic-ref', '--quiet', 'HEAD', check=False).returncode != 0:
+        # nvim_config_ref was cleared after pinning: go back to following the default branch.
         _git(dest, 'fetch', 'origin')
-        _git(dest, 'checkout', '--detach', ref)
-    else:
-        _git(dest, 'pull', '--ff-only')
+        default = _git(dest, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD',
+                       check=False).stdout.strip().removeprefix('origin/')
+        if not default:
+            raise RuntimeError(f'{dest} is detached and its origin has no default branch; set nvim_config_ref.')
+        _git(dest, 'checkout', default)
+    _git(dest, 'pull', '--ff-only')
 
 
 def _resolve_check_mode_changed(dest, old_head, ref):
@@ -101,7 +122,7 @@ def sync_repo(repo_url, dest_dir, *, ref='', check_mode=False):
         dest.parent.mkdir(parents=True, exist_ok=True)
         _git(None, 'clone', repo_url, str(dest))
         if ref:
-            _git(dest, 'checkout', '--detach', ref)
+            _git(dest, 'checkout', '--detach', _resolve_ref(dest, ref))
         head = _git(dest, 'rev-parse', 'HEAD').stdout.strip()
         return {'changed': True, 'merged': False, 'conflicts': 0, 'head': head}
 

@@ -5,12 +5,7 @@
       - which
       - nvim
   environment:
-    PATH: >-
-      {{ [
-        workstation_local_bin,
-        workstation_home ~ '/.local/share/mise/shims',
-        ansible_facts['env'].PATH | default('/usr/bin:/bin'),
-      ] | join(':') }}
+    PATH: "{{ workstation_path }}"
   register: workstation_nvim_which
   check_mode: false
   changed_when: false
@@ -37,7 +32,7 @@
           - --install
       environment:
         NVIM_BIN: "{{ workstation_nvim_which.stdout | trim }}"
-        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+        PATH: "{{ workstation_path }}"
       register: workstation_nvim_setup_cmd
       changed_when: true
       when:
@@ -55,7 +50,7 @@
           - -c
           - quitall
       environment:
-        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+        PATH: "{{ workstation_path }}"
       register: workstation_nvim_headless_cmd
       changed_when: true
       when: not (workstation_nvim_setup_sh.stat.exists and workstation_nvim_setup_checks.stat.exists)
@@ -71,12 +66,31 @@
           - "+Lazy! restore"
           - +qa
       environment:
-        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+        PATH: "{{ workstation_path }}"
       register: workstation_nvim_lazy_cmd
       changed_when: true
       when: >-
         (workstation_nvim_sync_result.merged | default(false)) | bool
         or not (workstation_nvim_lazy_stat.stat.exists | default(false))
+        or (workstation_nvim_restore_needed | default(false)) | bool
+
+    - name: Ensure the workstation state directory exists
+      ansible.builtin.file:
+        path: "{{ workstation_nvim_restored_file | dirname }}"
+        state: directory
+        mode: "0755"
+      when: workstation_nvim_lazy_cmd is not skipped
+
+    # Only after a restore succeeded: a failed one leaves the old record, so the
+    # next apply tries again.
+    - name: Remember the lockfile Neovim plugins were restored to
+      ansible.builtin.copy:
+        content: "{{ workstation_nvim_lock_stat.stat.checksum }}\n"
+        dest: "{{ workstation_nvim_restored_file }}"
+        mode: "0644"
+      when:
+        - workstation_nvim_lazy_cmd is not skipped
+        - workstation_nvim_lock_stat.stat.exists | default(false)
   rescue:
     - name: Warn when headless Neovim post-sync step failed
       ansible.builtin.debug:

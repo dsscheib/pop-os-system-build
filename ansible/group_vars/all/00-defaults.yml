@@ -11,6 +11,14 @@ ubuntu_version: "{{ ansible_facts['distribution_version'] }}"
 
 # System role behavior
 system_apt_upgrade: true
+# PATH for tasks that run your tools: ~/.local/bin and Mise shims first, then the
+# PATH Ansible was started with. Read with a lookup, not from gathered facts: the
+# env facts would put your whole environment (any exported token too) in the
+# on-disk fact cache, so the playbook skips gathering them.
+workstation_system_path: "{{ lookup('ansible.builtin.env', 'PATH', default='/usr/bin:/bin') }}"
+workstation_path: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ workstation_system_path }}"
+# Records the lazy-lock.json checksum of the last successful Neovim plugin restore.
+workstation_nvim_restored_file: "{{ workstation_home }}/.local/state/pop-workstation/nvim-restored-lazy-lock.sha256"
 # Chezmoi that `mise run auth` runs on a fresh machine, before your dotfiles
 # (and their Mise pins) exist. Bump with: mise run pins -- --bump chezmoi-bootstrap
 chezmoi_bootstrap_version: "v2.74.2"
