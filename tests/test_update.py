@@ -105,12 +105,38 @@ class UpdateScriptTests(unittest.TestCase):
         self.stub('mise', '[[ $1 == outdated ]] && echo "node 24 26"; exit 0')
         # Chezmoi manages config.toml but not mise.lock.
         self.stub('chezmoi', '[[ $1 == source-path && $2 == *mise.lock ]] && exit 1; exit 0')
+        self.stub('python3')
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('mise upgrade --bump', self.calls())
         self.assertIn(f'chezmoi re-add {config}/config.toml', self.calls())
         self.assertFalse(any('re-add' in c and 'mise.lock' in c for c in self.calls()))
         self.assertFalse(any(c.startswith('chezmoi add') for c in self.calls()))
+
+    def test_dotfiles_step_captures_agent_and_mise_files(self):
+        (self.home / 'dotfiles/.git').mkdir(parents=True)
+        self.stub('chezmoi', f'[[ $1 == source-path ]] && echo {self.home}/dotfiles; exit 0')
+        self.stub('python3')
+        result = self.run_update('--only', 'dotfiles')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py', self.calls())
+        self.assertIn('dotfiles: ok', result.stdout)
+
+    def test_dotfiles_step_skips_without_a_chezmoi_repo(self):
+        self.stub('chezmoi', f'[[ $1 == source-path ]] && echo {self.home}/missing; exit 0')
+        self.stub('python3')
+        result = self.run_update('--only', 'dotfiles')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('python3', ' '.join(self.calls()))
+        self.assertIn('dotfiles: skipped', result.stdout)
+
+    def test_dotfiles_step_reports_capture_failure(self):
+        (self.home / 'dotfiles/.git').mkdir(parents=True)
+        self.stub('chezmoi', f'[[ $1 == source-path ]] && echo {self.home}/dotfiles; exit 0')
+        self.stub('python3', 'exit 1')
+        result = self.run_update('--only', 'dotfiles')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('dotfiles: FAILED', result.stdout)
 
     def test_bump_mise_adds_new_per_package_lockfiles(self):
         config = self.home / '.config/mise'
@@ -119,10 +145,12 @@ class UpdateScriptTests(unittest.TestCase):
         (config / 'mise.lock').write_text('')
         self.stub('mise', '[[ $1 == outdated ]] && echo "npm:@openai/codex 0.171.0 0.172.0"; exit 0')
         self.stub('chezmoi')  # Manages config.toml and mise.lock.
+        self.stub('python3')
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'chezmoi re-add {config}/config.toml {config}/mise.lock', self.calls())
-        self.assertIn(f'chezmoi add {config}/locks', self.calls())
+        # New version folders and deleted old ones are both captured.
+        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py', self.calls())
         output = result.stdout + result.stderr
         self.assertIn('chezmoi git -- add dot_config/mise', output)  # Hint stages new lock folders...
         self.assertNotIn('add -A', output)  # ...but never stray unencrypted files elsewhere.

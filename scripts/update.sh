@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # Keep this workstation current between `mise run apply` runs.
 # Upgrades APT and Flatpak packages and Neovim and tmux plugins; reports
-# firmware and Mise tool updates without applying them.
+# firmware and Mise tool updates without applying them, and copies files that
+# AI agents and Mise rewrite back into the Chezmoi dotfiles.
 set -euo pipefail
 
-ALL_STEPS=(apt flatpak firmware nvim tmux mise)
+ALL_STEPS=(apt flatpak firmware nvim tmux mise dotfiles)
+# Plain bash, so this works without coreutils on PATH.
+if [[ ${BASH_SOURCE[0]} == */* ]]; then SCRIPT_DIR=${BASH_SOURCE[0]%/*}; else SCRIPT_DIR=.; fi
+SCRIPT_DIR=$(cd "$SCRIPT_DIR" && pwd)
 
 log_info() { printf '[INFO] %s\n' "$*"; }
 log_warn() { printf '[WARN] %s\n' "$*" >&2; }
@@ -22,6 +26,8 @@ Upgrades, in order:
   nvim      Lazy.nvim plugin sync (updates lazy-lock.json in ~/.config/nvim)
   tmux      TPM plugin update
   mise      mise outdated (report only; see --bump-mise)
+  dotfiles  copy AI memory files and Mise lockfiles changed on this machine into your
+            Chezmoi dotfiles, so `chezmoi apply` doesn't stop on them (you commit them)
 
 Options:
   -y, --yes            Don't ask before APT upgrades
@@ -162,14 +168,24 @@ bump_mise_tools() {
   fi
   chezmoi re-add "${files[@]}" || return 1
   # mise.lock points npm and pipx tools to per-version lockfiles in locks/. A
-  # bump creates new folders there, which `re-add` skips, so `add` them.
-  if [[ -d $HOME/.config/mise/locks ]] && chezmoi source-path "$HOME/.config/mise/mise.lock" >/dev/null 2>&1; then
-    chezmoi add "$HOME/.config/mise/locks" || return 1
-  fi
+  # bump creates new version folders there and deletes the old ones; `re-add`
+  # sees neither, so capture them.
+  capture_dotfiles || return 1
   chezmoi git -- status --short || true
   # Stage only the Mise folder: `add -A` would also commit any stray unencrypted file in the
   # dotfiles source, such as a secret added without --encrypt.
   log_info "Review, then commit and push your dotfiles: chezmoi git -- add dot_config/mise && chezmoi git -- commit -m 'Bump Mise tools' && chezmoi git -- push (this stages new locks/ folders too)"
+}
+
+capture_dotfiles() {
+  python3 "$SCRIPT_DIR/chezmoi_capture.py"
+}
+
+step_dotfiles() {
+  command -v chezmoi >/dev/null || return 3
+  local source
+  source=$(chezmoi source-path 2>/dev/null) && [[ -d $source/.git ]] || return 3
+  capture_dotfiles || return 1
 }
 
 main() {
