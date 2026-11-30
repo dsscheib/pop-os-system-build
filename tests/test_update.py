@@ -155,6 +155,72 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertIn('chezmoi git -- add dot_config/mise', output)  # Hint stages new lock folders...
         self.assertNotIn('add -A', output)  # ...but never stray unencrypted files elsewhere.
 
+    def dotfiles_repo(self, behind):
+        """Clone a dotfiles repo into HOME, with `behind` newer commits on its remote."""
+        env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
+                   GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
+
+        def git(*args, cwd=self.root):
+            subprocess.run(['git', *args], cwd=cwd, env=env, check=True, capture_output=True)
+
+        remote = self.root / 'remote.git'
+        git('init', '--bare', '-b', 'main', str(remote))
+        other = self.root / 'other-machine'
+        git('clone', str(remote), str(other))
+        git('commit', '--allow-empty', '-m', 'first', cwd=other)
+        git('push', 'origin', 'HEAD:main', cwd=other)
+        source = self.home / 'dotfiles'
+        git('clone', str(remote), str(source))
+        for number in range(behind):
+            git('commit', '--allow-empty', '-m', f'other machine {number}', cwd=other)
+        git('push', 'origin', 'HEAD:main', cwd=other)
+        return source
+
+    def bump_stubs(self, source, chezmoi_update='exit 0'):
+        self.stub('mise', '[[ $1 == outdated ]] && echo "node 24 26"; exit 0')
+        self.stub('chezmoi', f'[[ $1 == source-path && -z $2 ]] && echo {source}\n'
+                             f'[[ $1 == update ]] && {{ {chezmoi_update}; }}\nexit 0')
+        self.stub('python3')
+
+    def test_bump_mise_pulls_newer_dotfiles_before_bumping(self):
+        self.bump_stubs(self.dotfiles_repo(behind=2))
+        result = self.run_update('--only', 'mise', '--bump-mise')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('2 commit(s) behind', result.stdout)
+        calls = self.calls()
+        self.assertLess(calls.index('chezmoi update'), calls.index('mise outdated --bump'))
+        self.assertIn('mise upgrade --bump', calls)
+
+    def test_bump_mise_skips_pull_when_dotfiles_are_current(self):
+        self.bump_stubs(self.dotfiles_repo(behind=0))
+        result = self.run_update('--only', 'mise', '--bump-mise')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('chezmoi update', self.calls())
+        self.assertIn('mise upgrade --bump', self.calls())
+
+    def test_bump_mise_stops_when_pull_fails(self):
+        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_update='exit 1')
+        result = self.run_update('--only', 'mise', '--bump-mise')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('mise: FAILED', result.stdout)
+        self.assertIn('nothing was bumped', result.stderr)
+        self.assertNotIn('mise upgrade --bump', self.calls())
+
+    def test_bump_mise_stops_when_remote_is_unreachable(self):
+        source = self.dotfiles_repo(behind=0)
+        shutil.rmtree(self.root / 'remote.git')
+        self.bump_stubs(source)
+        result = self.run_update('--only', 'mise', '--bump-mise')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Couldn't fetch your dotfiles", result.stderr)
+        self.assertNotIn('mise upgrade --bump', self.calls())
+
+    def test_report_without_bump_does_not_pull_dotfiles(self):
+        self.bump_stubs(self.dotfiles_repo(behind=1))
+        result = self.run_update('--only', 'mise')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('chezmoi update', self.calls())
+
     def test_report_without_bump_does_not_upgrade(self):
         self.stub('mise', '[[ $1 == outdated ]] && echo "node 24 26"; exit 0')
         result = self.run_update('--only', 'mise')

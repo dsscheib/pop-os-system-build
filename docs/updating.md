@@ -81,7 +81,7 @@ Your dev tools (uv, Node, Rust, Codex, Copilot and the rest) are pinned in your 
    update --only mise --bump-mise
    ```
 
-   This takes **every** tool to its newest release, including big jumps (Node 24 to 26, for example). To bump only some tools, see [Bump only some tools](#bump-only-some-tools).
+   If another machine pushed dotfiles changes since this one last synced, it pulls them first with `chezmoi update`. Then it takes **every** tool to its newest release, including big jumps (Node 24 to 26, for example). To bump only some tools, see [Bump only some tools](#bump-only-some-tools).
 
 3. Look at what changed:
 
@@ -103,10 +103,11 @@ Your dev tools (uv, Node, Rust, Codex, Copilot and the rest) are pinned in your 
 
 ### Bump only some tools
 
-Run these from your home folder. Replace `uv rust` with the tools you want:
+Run these from your home folder. Replace `uv rust` with the tools you want. The first command gets any dotfiles changes your other machines pushed:
 
 ```bash
 cd ~
+chezmoi update
 mise upgrade --bump uv rust
 chezmoi re-add ~/.config/mise/config.toml ~/.config/mise/mise.lock
 update --only dotfiles
