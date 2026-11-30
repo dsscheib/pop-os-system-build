@@ -69,8 +69,9 @@ parse_args() {
     case $1 in
       -y|--yes) ASSUME_YES=1 ;;
       --bump-mise) BUMP_MISE=1 ;;
-      --skip) [[ $# -ge 2 ]] || die "--skip needs a list of steps"; skip=$2; shift ;;
-      --only) [[ $# -ge 2 ]] || die "--only needs a list of steps"; only=$2; shift ;;
+      # An empty list is refused, not read as "no filter": `--only "$UNSET"` must not run every step.
+      --skip) [[ $# -ge 2 && -n $2 ]] || die "--skip needs a list of steps"; skip=$2; shift ;;
+      --only) [[ $# -ge 2 && -n $2 ]] || die "--only needs a list of steps"; only=$2; shift ;;
       -h|--help) usage; exit 0 ;;
       *) usage >&2; die "Unknown argument: $1" ;;
     esac
@@ -242,7 +243,7 @@ bump_mise_tools() {
   chezmoi git -- status --short || true
   # Stage only the Mise folder: `add -A` would also commit any stray unencrypted file in the
   # dotfiles source, such as a secret added without --encrypt.
-  log_info "Review, then commit and push your dotfiles: chezmoi git -- add dot_config/mise && chezmoi git -- commit -m 'Bump Mise tools' && chezmoi git -- push (this stages new locks/ folders too)"
+  log_info "Review, then commit and push your dotfiles: chezmoi git -- add --all -- dot_config/mise && chezmoi git -- commit -m 'Bump Mise tools' -- dot_config/mise && chezmoi git -- push (this takes new and deleted locks/ folders too, and nothing outside dot_config/mise)"
 }
 
 capture_dotfiles() {

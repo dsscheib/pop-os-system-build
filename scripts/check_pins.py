@@ -569,12 +569,20 @@ def main(argv=None):
     if args.bump:
         return 1 if bump_named(ROOT, args.bump) else 0
     if args.bump_all:
-        names = [pin.name for pin, _, info, status in check(ROOT, PINS)
+        results = list(check(ROOT, PINS))
+        names = [pin.name for pin, _, _, status in results
                  if pin.bumpable and status.startswith('update available')]
+        failed = [pin.name for pin, _, _, status in results if status.startswith('check failed')]
+        for pin, _, _, status in results:
+            if status.startswith('check failed'):
+                print(f'{pin.name}: {status}')
         if not names:
+            if failed:
+                print(f"Couldn't check {', '.join(failed)}, so they may be out of date. Nothing was bumped.")
+                return 1
             print('Every automatically bumpable pin is up to date.')
             return 0
-        return 1 if bump_named(ROOT, names) else 0
+        return 1 if bump_named(ROOT, names) or failed else 0
     report(ROOT, PINS)
     return 0
 

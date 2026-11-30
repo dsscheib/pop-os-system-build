@@ -23,6 +23,7 @@ class DoctorTests(unittest.TestCase):
     def test_chezmoi_files_that_would_stop_apply_are_fixes_and_waiting_ones_tips(self):
         status = 'MM .bashrc\n M .config/new\n R run_script.sh\n'
         with self.run_returning(0, status), \
+                mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
                 mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
             problems = doctor.check_chezmoi_apply()
         self.assertEqual(len(problems), 2)
@@ -30,6 +31,13 @@ class DoctorTests(unittest.TestCase):
         self.assertIn('chezmoi apply --force ~/.bashrc', problems[0].fix)
         self.assertFalse(problems[1].blocking)
         self.assertEqual('1 dotfile change not applied yet:\n      - ~/.config/new', problems[1].summary)
+
+    def test_a_failed_chezmoi_status_is_not_reported_as_applied(self):
+        with mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
+                self.run_returning(1, ''):
+            (problem,) = doctor.check_chezmoi_apply()
+        self.assertIn("Couldn't check whether your dotfiles are applied", problem.summary)
+        self.assertTrue(problem.blocking)
 
     def test_reboot_flag_names_the_packages(self):
         with tempfile.TemporaryDirectory() as temp:

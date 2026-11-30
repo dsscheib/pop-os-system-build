@@ -120,14 +120,16 @@ class SyncStatusTests(unittest.TestCase):
         (mine / 'dot_config/mise/config.toml').write_text('[tools]')
         (mine / 'dot_config/mise/private_secrets.toml').write_text('TOKEN=1')
         (mine / 'stray-secret.env').write_text('TOKEN=1')
-        code, _, out = self.run_sync(mine, ['y'])
+        self.git(mine, 'add', 'stray-secret.env')  # Staged earlier for something else.
+        code, _, out = self.run_sync(mine, ['y', 'y'])
         self.assertEqual(code, 0)
-        self.assertIn('Committed and pushed.', out)
+        self.assertIn('Committed.', out)
+        self.assertIn('Pushed.', out)
         pushed = self.git(self.root / 'remote.git', 'log', '-1', '--name-only', '--format=')
         self.assertEqual(pushed.split(), ['dot_claude/memory/note.md', 'dot_config/mise/config.toml'])
         self.assertIn('stray-secret.env', out)  # Reported, never committed.
         self.assertEqual(self.git(mine, 'status', '--porcelain', '--untracked-files=all').split('\n')[:2],
-                         ['?? dot_config/mise/private_secrets.toml', '?? stray-secret.env'])
+                         ['A  stray-secret.env', '?? dot_config/mise/private_secrets.toml'])
 
     def test_file_lists_are_one_per_line(self):
         paths = [f'dir/file{n}' for n in range(12)]
@@ -142,7 +144,7 @@ class SyncStatusTests(unittest.TestCase):
         (mine / 'dot_claude/note.md').write_text('remember')
         code, _, out = self.run_sync(mine, ['n'])
         self.assertEqual(code, 0)
-        self.assertIn('chezmoi git -- add dot_claude', out)
+        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude", out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
 
     def test_sync_pulls_first_when_behind(self):
@@ -155,11 +157,24 @@ class SyncStatusTests(unittest.TestCase):
         code, updated, _ = self.run_sync(mine, ['y'], update_ok=False)
         self.assertEqual((code, updated), (1, True))
 
+    def test_sync_lists_every_outgoing_commit_before_pushing(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'older unpushed work')
+        (mine / 'dot_claude').mkdir()
+        (mine / 'dot_claude/note.md').write_text('remember')
+        code, _, out = self.run_sync(mine, ['y', 'n'])
+        self.assertEqual(code, 0)
+        self.assertIn('older unpushed work', out)
+        self.assertIn('Capture agent memories', out)
+        self.assertIn('Push them with: chezmoi git -- push', out)
+        self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '2\n')
+
     def test_sync_offers_to_push_unpushed_commits(self):
         mine, _ = self.clones()
         self.commit(mine, 'ours')
         code, _, out = self.run_sync(mine, ['y'])
         self.assertEqual(code, 0)
+        self.assertIn('ours', out)
         self.assertIn('Pushed.', out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '0\n')
 

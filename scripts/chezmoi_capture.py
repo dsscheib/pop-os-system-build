@@ -99,8 +99,11 @@ def source_areas(home, anchors=None):
 
 def commit_hint_for(areas):
     """A command that stages only the captured areas, never stray files elsewhere in the source."""
-    return (f"Commit when ready: chezmoi git -- add {' '.join(areas)} && "
-            "chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' && chezmoi git -- push")
+    paths = ' '.join(areas)
+    # `commit -- <paths>` commits only those paths, even if something else is staged.
+    return (f"Commit when ready: chezmoi git -- add --all -- {paths} && "
+            f"chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' -- {paths} && "
+            "chezmoi git -- push (it sends every unpushed commit; check them with: chezmoi git -- log @{u}..)")
 
 
 def commit_hint(anchors):

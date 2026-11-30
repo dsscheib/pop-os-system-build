@@ -95,6 +95,20 @@ index 1947862..e5fd5b8 100664
         self.assertNotIn('hunter2', message)
         self.assertIn('Encrypted in your dotfiles', message)
 
+    def test_explain_hides_templates_and_lines_that_look_like_secrets(self):
+        diff = ('-export PATH=$HOME/bin:$PATH\n'
+                '+export OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456\n'
+                '+gh auth token is ghp_abcdefghijklmnopqrstuvwxyz0123456789\n')
+        message = chezmoi_conflicts.explain(['.bashrc'], diff=lambda p: diff, lookup=lambda p: 'dot_bashrc')
+        self.assertIn('-export PATH=$HOME/bin:$PATH', message)
+        self.assertNotIn('sk-abcdef', message)
+        self.assertNotIn('ghp_abcdef', message)
+        self.assertEqual(message.count('+(line hidden: it looks like it holds a secret)'), 2)
+        message = chezmoi_conflicts.explain(['.netrc'], diff=lambda p: '+machine x password hunter2\n',
+                                            lookup=lambda p: 'private_dot_netrc.tmpl')
+        self.assertNotIn('hunter2', message)
+        self.assertIn('Built from a template', message)
+
     def test_explain_reports_permission_only_and_long_changes(self):
         mode_only = 'diff --git a/x b/x\nold mode 040755\nnew mode 040775\n'
         long_diff = ''.join(f'+line {n}\n' for n in range(100))

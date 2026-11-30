@@ -31,7 +31,7 @@ description = "Upgrade APT, Flatpak, Neovim and tmux plugins; report firmware an
 run = "bash ./scripts/update.sh"
 
 [tasks.doctor]
-description = "Say what on this computer is out of step, and the command that fixes each thing (changes nothing)"
+description = "Say what on this computer is out of step, and the command that fixes each thing (only looks; runs git fetch)"
 run = "python3 ./scripts/doctor.py"
 
 [tasks.pins]

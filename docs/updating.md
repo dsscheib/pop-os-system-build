@@ -227,7 +227,7 @@ Start with:
 mise run doctor
 ```
 
-It checks this repo and your dotfiles against GitHub, files that would stop `apply`, a pending restart, firmware, dev tools and this repo's pins. It changes nothing. Each problem is marked `FIX` (needs doing) or `tip` (when you have time), followed by the command that fixes it.
+It checks this repo and your dotfiles against GitHub, files that would stop `apply`, a pending restart, firmware, dev tools and this repo's pins. It only looks: the one thing it updates is git's copy of what's on GitHub (`git fetch`), which never touches your files. A check that can't run is reported, never shown as fine. Each problem is marked `FIX` (needs doing) or `tip` (when you have time), followed by the command that fixes it.
 
 ### "'chezmoi apply' would stop to ask about these files"
 
@@ -260,7 +260,7 @@ Before `mise run apply` or `mise run role` changes anything, it checks this repo
 - **Not sure?** Answer `n`, run the fixes it printed (usually `git -C ~/github/pop-os-system-build pull --rebase --autostash`), then run `apply` again.
 - **Testing a branch or your own edits on purpose?** Answer `y`.
 
-`mise run plan` shows the same warning but never asks, because it changes nothing. To skip the check, for example in a script, set `POP_SKIP_REPO_CHECK=1`.
+`mise run plan` shows the same warning but never asks, because it doesn't change your system (the check runs `git fetch`, which only refreshes git's copy of GitHub). To skip the check, for example in a script, set `POP_SKIP_REPO_CHECK=1`.
 
 ### Undo a bad system update
 

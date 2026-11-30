@@ -14,8 +14,15 @@ With --explain, print a message instead that shows what changed in each file
 """
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+
+# A diff line that names or contains a credential is masked: the message lands in
+# terminal scrollback, and a local edit can add a token to any dotfile.
+SECRET_LINE = re.compile(
+    r'(?i)(token|secret|passw(or)?d|passphrase|api[_-]?key|private[_-]?key|credential|bearer|authorization)'
+    r'|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}')
 
 
 def conflicts(status_text):
@@ -63,6 +70,10 @@ def describe(path, diff_text, source):
     if 'encrypted_' in source:
         # Never print decrypted secrets.
         lines.append(f'  (Encrypted in your dotfiles, so not shown here. See it with: chezmoi diff {target})')
+    elif source.endswith('.tmpl'):
+        # Templates often pull secrets from a password manager or Chezmoi data.
+        lines.append(f'  (Built from a template that may hold secrets, so not shown here. '
+                     f'See it with: chezmoi diff {target})')
     elif diff_text is None:
         lines.append(f"  (Couldn't show the difference. See it with: chezmoi diff {target})")
     else:
@@ -70,7 +81,12 @@ def describe(path, diff_text, source):
         for line in diff_text.splitlines():
             if line.startswith(DIFF_HEADERS):
                 continue
-            body.append('  ...' if line.startswith('@@') else f'  {line}')
+            if line.startswith('@@'):
+                body.append('  ...')
+            elif SECRET_LINE.search(line):
+                body.append(f'  {line[:1]}(line hidden: it looks like it holds a secret)')
+            else:
+                body.append(f'  {line}')
         if not any(line.strip() not in ('', '...') for line in body):
             lines.append('  (Only its permissions differ.)')
         else:

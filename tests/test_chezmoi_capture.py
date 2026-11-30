@@ -110,7 +110,7 @@ class CaptureTests(unittest.TestCase):
         self.assertIn('Captured deletion: ~/.config/mise/locks/npm-tool/1.0.0', out)
         self.assertNotIn('1.0.0/package.json', out)  # Only the outermost deleted folder.
         # The hint stages only the captured areas, never stray files elsewhere in the source.
-        self.assertIn('chezmoi git -- add dot_claude/projects dot_codex/memories dot_config/mise/locks &&', out)
+        self.assertIn("chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude/projects dot_codex/memories dot_config/mise/locks &&", out)
         self.assertNotIn('add -A', out)
         self.assertEqual(self.source_text('.claude/projects/tracked/memory/MEMORY.md'),
                          'tracked, edited by Claude\n')

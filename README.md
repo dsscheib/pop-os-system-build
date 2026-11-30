@@ -152,7 +152,7 @@ Now that your dotfiles and Mise tools are in place, this second run sets up ever
 | Bring the system back in line, or pick up changes to this repo | `mise run apply` |
 | Run just one area | `mise run role browsers` (several at once: `mise run role gcc,llvm`) |
 | Update installed software (APT, Flatpak, Neovim and tmux plugins, and your AI tools: Codex, Copilot and Antigravity; reports firmware and Mise updates), and save AI memory files and Mise changes to your dotfiles (it asks before committing and pushing) | `mise run update` |
-| Find out what's out of date or out of step, with the command that fixes each thing (changes nothing) | `mise run doctor` |
+| Find out what's out of date or out of step, with the command that fixes each thing (it only looks, apart from a `git fetch`) | `mise run doctor` |
 | Pull dotfile changes (also installs updated Mise tools) | `chezmoi update` |
 | Upgrade runtimes and CLIs pinned in your dotfiles | `mise run update -- --only mise --bump-mise`, then review and commit your dotfiles |
 | Check this repo's pinned downloads for new releases | `mise run pins` (update one with `mise run pins -- --bump NAME`) |

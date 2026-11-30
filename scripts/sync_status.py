@@ -255,18 +255,20 @@ def sync_dotfiles(ask):
     other = [p for p in state.changed if p not in captured]
     if captured:
         print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2)}')
-        if ask and confirm('Commit and push them?'):
-            if not (run_step(source, 'add', '--', *areas)
-                    and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE)
-                    and run_step(source, 'push', '--quiet')):
+        if ask and confirm('Commit them?'):
+            # Commit exactly the listed paths: anything else already staged stays staged, uncommitted.
+            if not (run_step(source, 'add', '--all', '--', *captured)
+                    and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE, '--', *captured)):
                 return 1
-            print('Committed and pushed.')
-            state.ahead = 0
+            print('Committed.')
+            state.ahead += 1
         else:
             print(chezmoi_capture.commit_hint_for(areas))
     if state.ahead:
-        print(f'Your dotfiles have {plural(state.ahead, "commit")} not pushed to GitHub yet.')
-        if ask and confirm('Push them now?'):
+        # A push sends every unpushed commit, so show them all before asking.
+        outgoing = git(source, 'log', '--format=%h %s', '@{upstream}..HEAD').stdout.splitlines()
+        print(f'Dotfiles commits not on GitHub yet:{bullets(outgoing, indent=2)}')
+        if ask and confirm('Push these commits?'):
             if not run_step(source, 'push', '--quiet'):
                 return 1
             print('Pushed.')

@@ -398,5 +398,15 @@ class CheckPinsTests(unittest.TestCase):
         self.assertEqual((self.root / check_pins.DEFAULTS).read_text(), DEFAULTS)
 
 
+    def test_bump_all_does_not_call_failed_lookups_up_to_date(self):
+        from contextlib import redirect_stdout
+        pin = check_pins.PINS[0]
+        failed = [(pin, '1.0', None, 'check failed: timed out')]
+        out = io.StringIO()
+        with mock.patch.object(check_pins, 'check', return_value=failed), redirect_stdout(out):
+            self.assertEqual(check_pins.main(['--bump-all']), 1)
+        self.assertIn("Couldn't check", out.getvalue())
+        self.assertNotIn('up to date', out.getvalue())
+
 if __name__ == '__main__':
     unittest.main()

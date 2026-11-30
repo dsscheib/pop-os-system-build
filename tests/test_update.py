@@ -87,6 +87,16 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 2)
         self.assertIn('Unknown step: bogus', bad.stderr)
 
+    def test_empty_step_lists_are_refused_before_anything_runs(self):
+        self.stub('sudo', 'exec "$@"')
+        self.stub('apt-get')
+        for option in ('--only', '--skip'):
+            with self.subTest(option=option):
+                result = self.run_update(option, '')
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f'{option} needs a list of steps', result.stderr)
+                self.assertEqual(self.calls(), [])
+
     def test_tmux_updates_plugins_with_tpm(self):
         tpm = self.home / '.local/share/tmux/plugins/tpm/bin'
         tpm.mkdir(parents=True)
@@ -153,7 +163,7 @@ class UpdateScriptTests(unittest.TestCase):
         # New version folders and deleted old ones are both captured.
         self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py', self.calls())
         output = result.stdout + result.stderr
-        self.assertIn('chezmoi git -- add dot_config/mise', output)  # Hint stages new lock folders...
+        self.assertIn("chezmoi git -- commit -m 'Bump Mise tools' -- dot_config/mise", output)  # Hint commits lock folders...
         self.assertNotIn('add -A', output)  # ...but never stray unencrypted files elsewhere.
 
     def dotfiles_repo(self, behind):

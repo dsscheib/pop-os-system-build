@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Say what on this computer is out of step, and the command that fixes each thing.
 
-It only looks: it fetches from GitHub and asks vendors for new versions, but it
-changes nothing. Exits 0 when everything is fine and 1 when something needs you.
+It only looks: it asks vendors for new versions and fetches from GitHub, which
+refreshes what git knows about GitHub (`git fetch`) but changes no files, no
+branches and nothing installed. Exits 0 when everything is fine and 1 when
+something needs you. A check that can't run is reported, never counted as fine.
 """
 import json
 import os
@@ -49,9 +51,12 @@ def check_dotfiles():
 
 
 def check_chezmoi_apply():
+    if sync_status.dotfiles_source() is None:
+        return []  # check_dotfiles already reports a missing setup.
     code, status = run('chezmoi', 'status', cwd=os.environ.get('HOME'))
-    if code is None or code != 0:
-        return []  # check_dotfiles already reports a missing or broken setup.
+    if code != 0:
+        return [Problem("Couldn't check whether your dotfiles are applied (chezmoi status failed)",
+                        'chezmoi status, and fix the error it shows')]
     stuck = chezmoi_conflicts.prompting(chezmoi_conflicts.conflicts(status))
     problems = [Problem(f'~/{path} was changed outside Chezmoi, so applying your dotfiles would stop on it',
                         f'chezmoi diff ~/{path}, then chezmoi apply --force ~/{path} (use your dotfiles) '
@@ -142,7 +147,7 @@ CHECKS = (
 def main(argv=None):
     if argv if argv is not None else sys.argv[1:]:
         raise SystemExit('Usage: mise run doctor   (it takes no options)')
-    print('Checking this computer. This takes a few seconds, and changes nothing.\n')
+    print('Checking this computer. This takes a few seconds. It only looks (and runs git fetch).\n')
     needs_you = suggestions = 0
     for label, ok_text, check in CHECKS:
         try:
