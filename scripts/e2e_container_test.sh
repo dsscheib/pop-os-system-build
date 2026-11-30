@@ -116,7 +116,8 @@ encryption = "age"
   recipient = "$AGE_PUB"
 TOML
 
-printf 'GDRIVE_CLIENT_ID="test-client-id"\nGDRIVE_CLIENT_SECRET="test-client-secret"\n' \
+# A well-formed (fake) client ID, so auth.sh gets past its format check to the step under test.
+printf 'GDRIVE_CLIENT_ID="test-client-id.apps.googleusercontent.com"\nGDRIVE_CLIENT_SECRET="test-client-secret"\n' \
   | age -r "$AGE_PUB" -o /tmp/fixtures/dotfiles-src/dot_config/rclone/encrypted_private_gdrive-oauth.env.age
 
 cat > /tmp/fixtures/dotfiles-src/dot_config/mise/config.toml <<'TOML'
@@ -211,7 +212,7 @@ export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 
 test -f "$HOME/.config/rclone/gdrive-oauth.env"
 [[ $(stat -c %a "$HOME/.config/rclone/gdrive-oauth.env") == "600" ]]
-grep -Fq 'GDRIVE_CLIENT_ID="test-client-id"' "$HOME/.config/rclone/gdrive-oauth.env"
+grep -Fq 'GDRIVE_CLIENT_ID="test-client-id.apps.googleusercontent.com"' "$HOME/.config/rclone/gdrive-oauth.env"
 test -z "$(chezmoi status)"
 for cmd in chezmoi nvim rclone starship herdr; do
   command -v "$cmd" >/dev/null
@@ -219,10 +220,12 @@ done
 bash ./scripts/auth.sh --step herdr
 GDRIVE_OAUTH_ENV=/tmp/no-such-oauth.env GDRIVE_CLIENT_ID='' GDRIVE_CLIENT_SECRET='' \
   bash ./scripts/auth.sh --step gdrive </dev/null
-if bash ./scripts/auth.sh --step gdrive </dev/null; then
+if gdrive_out=$(bash ./scripts/auth.sh --step gdrive </dev/null 2>&1); then
   echo "Expected non-TTY gdrive auth without remote to return non-zero." >&2
   exit 1
 fi
+# It must stop because sign-in needs a terminal, not on some earlier check.
+grep -Fq 'Google Drive needs signing in' <<<"$gdrive_out" || { printf '%s\n' "$gdrive_out" >&2; exit 1; }
 
 echo "=== [7/10] Day-2 Pass 2 Apply (TPM plugins, Neovim post-sync, completions, Herdr skill/hooks) ==="
 ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml \

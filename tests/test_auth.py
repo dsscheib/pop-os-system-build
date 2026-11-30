@@ -1,5 +1,7 @@
 """Unit tests for scripts/auth.sh."""
 import configparser
+import hashlib
+import json
 import os
 from pathlib import Path
 import pty
@@ -9,8 +11,13 @@ import subprocess
 import tempfile
 import unittest
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[1]
 AUTH_SH = REPO / 'scripts/auth.sh'
+
+
+CHEZMOI_PIN = yaml.safe_load((REPO / 'ansible/group_vars/all/00-defaults.yml').read_text())['chezmoi_bootstrap_version'].lstrip('v')
 
 
 class AuthScriptTests(unittest.TestCase):
@@ -19,7 +26,8 @@ class AuthScriptTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def bash(self, code, *arguments, env=None):
+    def bash(self, code, *arguments, env=None, stdin=subprocess.DEVNULL):
+        # No terminal by default, so results don't depend on how the tests are run.
         environment = dict(os.environ, HOME=str(self.root), TMPDIR=str(self.root))
         if env:
             environment.update(env)
@@ -29,6 +37,7 @@ class AuthScriptTests(unittest.TestCase):
              'test', *map(str, arguments)],
             cwd=self.root,
             env=environment,
+            stdin=stdin,
             capture_output=True,
             text=True,
         )
@@ -133,7 +142,7 @@ class AuthScriptTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(
             (self.root / 'mise.log').read_text().strip(),
-            'exec chezmoi -- chezmoi init --apply https://github.com/example/dotfiles.git',
+            f'exec chezmoi@{CHEZMOI_PIN} -- chezmoi init --apply https://github.com/example/dotfiles.git',
         )
 
     def test_auth_chezmoi_passes_github_token_in_environment_only(self):
@@ -213,10 +222,10 @@ class AuthScriptTests(unittest.TestCase):
         bad_res = self.bash('load_gdrive_oauth_env', env={'GDRIVE_OAUTH_ENV': str(bad)})
         self.assertNotEqual(bad_res.returncode, 0)
 
-    def test_gdrive_remote_setup_keeps_client_secret_out_of_rclone_argv(self):
+    def fake_rclone(self):
+        # A stand-in rclone that keeps its config in $RCLONE_CONFIG, like the real one.
         bin_dir = self.root / 'bin'
-        bin_dir.mkdir()
-        rclone_log = self.root / 'rclone.log'
+        bin_dir.mkdir(exist_ok=True)
         rclone = bin_dir / 'rclone'
         rclone.write_text(
             '#!/usr/bin/env bash\n'
@@ -225,32 +234,31 @@ class AuthScriptTests(unittest.TestCase):
             '  if [[ -f "$RCLONE_CONFIG" ]]; then grep -E "^\\[.+\\]$" "$RCLONE_CONFIG" | tr -d "[]" | sed "s/$/:/"; fi\n'
             'elif [[ "$1 ${2:-}" == "config file" ]]; then\n'
             '  printf "Configuration file is stored at:\\n%s\\n" "$RCLONE_CONFIG"\n'
+            'elif [[ "$1 ${2:-}" == "config dump" ]]; then\n'
+            '  python3 -c "import configparser,json,os; c=configparser.RawConfigParser(); '
+            'c.read(os.environ[\'RCLONE_CONFIG\']); print(json.dumps({s: dict(c[s]) for s in c.sections()}))"\n'
+            'elif [[ "$1 ${2:-}" == "config reconnect" ]]; then\n'
+            '  [[ -z ${RECONNECT_FAIL:-} ]] || exit 1\n'
+            '  printf "token = {\\"access_token\\":\\"new\\"}\\n" >> "$RCLONE_CONFIG"\n'
             'fi\n'
         )
         rclone.chmod(0o755)
-        rclone_conf = self.root / 'rclone.conf'
+        return bin_dir
 
+    def run_remote_setup(self, tty=True, **env):
+        bin_dir = self.fake_rclone()
+        full_env = dict(os.environ, HOME=str(self.root), PATH=f'{bin_dir}:/usr/bin:/bin',
+                        RCLONE_CONFIG=str(self.root / 'rclone.conf'), RCLONE_LOG=str(self.root / 'rclone.log'),
+                        GDRIVE_CLIENT_ID='cid-123', GDRIVE_CLIENT_SECRET='super%secret$value', **env)
+        command = ['bash', '-euo', 'pipefail', '-c',
+                   f'source {shlex.quote(str(AUTH_SH))}\nswitch_or_create_gdrive_remote']
+        if not tty:
+            result = subprocess.run(command, cwd=self.root, env=full_env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=30)
+            return result.returncode, result.stdout + result.stderr
         master, slave = pty.openpty()
-        proc = subprocess.Popen(
-            [
-                'bash', '-euo', 'pipefail', '-c',
-                f'source {shlex.quote(str(AUTH_SH))}\nswitch_or_create_gdrive_remote',
-            ],
-            cwd=self.root,
-            env=dict(
-                os.environ,
-                HOME=str(self.root),
-                PATH=f'{bin_dir}:/usr/bin:/bin',
-                RCLONE_CONFIG=str(rclone_conf),
-                RCLONE_LOG=str(rclone_log),
-                GDRIVE_CLIENT_ID='cid-123',
-                GDRIVE_CLIENT_SECRET='super%secret$value',
-            ),
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            close_fds=True,
-        )
+        proc = subprocess.Popen(command, cwd=self.root, env=full_env, stdin=slave, stdout=slave,
+                                stderr=slave, close_fds=True)
         os.close(slave)
         output = bytearray()
         while True:
@@ -265,32 +273,65 @@ class AuthScriptTests(unittest.TestCase):
                 break
             output.extend(chunk)
         os.close(master)
-        rc = proc.wait(timeout=10)
-        self.assertEqual(rc, 0, output.decode(errors='replace'))
+        return proc.wait(timeout=10), output.decode(errors='replace')
+
+    def rclone_log(self):
+        log = self.root / 'rclone.log'
+        return log.read_text() if log.exists() else ''
+
+    def test_gdrive_remote_setup_keeps_client_secret_out_of_rclone_argv(self):
+        rc, output = self.run_remote_setup()
+        self.assertEqual(rc, 0, output)
+        rclone_conf = self.root / 'rclone.conf'
         self.assertEqual(rclone_conf.stat().st_mode & 0o777, 0o600)
         cfg = configparser.RawConfigParser()
         cfg.read(rclone_conf, encoding='utf-8')
         self.assertEqual(cfg.get('gdrive', 'client_id'), 'cid-123')
         self.assertEqual(cfg.get('gdrive', 'client_secret'), 'super%secret$value')
-        logged = rclone_log.read_text()
-        self.assertIn('config reconnect gdrive:', logged)
-        self.assertNotIn('super%secret$value', logged)
+        self.assertIn('config reconnect gdrive:', self.rclone_log())
+        self.assertNotIn('super%secret$value', self.rclone_log())
+        self.assertEqual(list(self.root.glob('rclone.conf.pre-auth.*')), [])
 
-    def test_auth_gdrive_timer_check_requires_matching_unit_and_warns_on_enable_failure(self):
+    def test_gdrive_sign_in_cancelled_last_time_is_retried(self):
+        # The right client but no token: the browser tab was closed last time.
+        (self.root / 'rclone.conf').write_text('[gdrive]\ntype = drive\nclient_id = cid-123\n')
+        rc, output = self.run_remote_setup()
+        self.assertEqual(rc, 0, output)
+        self.assertIn("didn't finish; signing in again", output)
+        self.assertIn('config reconnect gdrive:', self.rclone_log())
+
+    def test_gdrive_without_a_token_is_not_treated_as_signed_in_without_a_terminal(self):
+        (self.root / 'rclone.conf').write_text('[gdrive]\ntype = drive\nclient_id = cid-123\n')
+        rc, output = self.run_remote_setup(tty=False)
+        self.assertEqual(rc, 1)
+        self.assertIn('needs signing in', output)
+
+    def test_gdrive_failed_sign_in_restores_the_previous_config(self):
+        before = '[gdrive]\ntype = drive\nclient_id = old-cid\ntoken = {"access_token":"old"}\n'
+        (self.root / 'rclone.conf').write_text(before)
+        (self.root / 'rclone.conf').chmod(0o600)
+        rc, output = self.run_remote_setup(RECONNECT_FAIL='1')
+        self.assertEqual(rc, 1)
+        self.assertIn('previous rclone settings were put back', output)
+        self.assertEqual((self.root / 'rclone.conf').read_text(), before)
+        self.assertEqual(list(self.root.glob('rclone.conf.pre-auth.*')), [])
+
+    def gdrive_env(self, unit_line='rclone-gdrive-bisync.timer disabled', data=None, marker=True, **extra):
+        # Stand-ins for rclone, chezmoi and systemctl; jq is the real one. Returns an env for auth_gdrive.
         bin_dir = self.root / 'bin'
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         (bin_dir / 'rclone').write_text(
             '#!/usr/bin/env bash\n'
+            'printf "%s\\n" "$*" >> "$RCLONE_LOG"\n'
             'case $1 in\n'
             '  listremotes) printf "gdrive:\\n" ;;\n'
-            '  config) printf \'{"gdrive":{"client_id":"cid.apps.googleusercontent.com"}}\' ;;\n'
+            '  config) printf \'{"gdrive":{"client_id":"cid.apps.googleusercontent.com","token":"{}"}}\' ;;\n'
             'esac\n'
         )
         (bin_dir / 'rclone').chmod(0o755)
-        (bin_dir / 'jq').write_text('#!/usr/bin/env bash\ncat >/dev/null\nprintf "cid.apps.googleusercontent.com\\n"\n')
-        (bin_dir / 'jq').chmod(0o755)
-
-        sc_log = self.root / 'systemctl.log'
+        data = data if data is not None else {'gdrive_local_dir': str(self.root / 'GoogleDrive'), 'gdrive_remote_path': ''}
+        (bin_dir / 'chezmoi').write_text(f"#!/usr/bin/env bash\nprintf '%s' {shlex.quote(json.dumps(data))}\n")
+        (bin_dir / 'chezmoi').chmod(0o755)
         (bin_dir / 'systemctl').write_text(
             '#!/usr/bin/env bash\n'
             'printf "%s\\n" "$*" >> "$SC_LOG"\n'
@@ -301,32 +342,61 @@ class AuthScriptTests(unittest.TestCase):
             'exit "${ENABLE_RC:-0}"\n'
         )
         (bin_dir / 'systemctl').chmod(0o755)
-
+        filters = self.root / '.config/rclone/gdrive-filters.txt'
+        filters.parent.mkdir(parents=True, exist_ok=True)
+        filters.write_text('- .Trash/**\n')
         state_dir = self.root / 'state'
-        marker = state_dir / 'pop-workstation/gdrive-bisync-initialized'
-        marker.parent.mkdir(parents=True)
-        marker.write_text('gdrive: ' + str(self.root / 'GoogleDrive') + ' filters=none\n')
-
-        base_env = {
-            'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+        marker_file = state_dir / 'pop-workstation/gdrive-bisync-initialized'
+        marker_file.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(filters.read_bytes()).hexdigest()
+        if marker:
+            marker_file.write_text(f'gdrive: {self.root / "GoogleDrive"} filters={digest}\n')
+        return dict({
+            'PATH': f'{bin_dir}:/usr/bin:/bin',
             'XDG_STATE_HOME': str(state_dir),
             'GDRIVE_OAUTH_ENV': str(self.root / 'missing.env'),
             'GDRIVE_CLIENT_ID': 'cid.apps.googleusercontent.com',
             'GDRIVE_CLIENT_SECRET': 'sec',
-            'SC_LOG': str(sc_log),
-        }
-        empty_res = self.bash('auth_gdrive', env=dict(base_env, UNIT_LINE=''))
+            'SC_LOG': str(self.root / 'systemctl.log'),
+            'RCLONE_LOG': str(self.root / 'rclone.log'),
+            'UNIT_LINE': unit_line,
+        }, **extra)
+
+    def test_auth_gdrive_timer_check_requires_matching_unit_and_warns_on_enable_failure(self):
+        sc_log = self.root / 'systemctl.log'
+        empty_res = self.bash('auth_gdrive', env=self.gdrive_env(unit_line=''))
         self.assertEqual(empty_res.returncode, 0, empty_res.stderr)
         self.assertNotIn('enable --now', sc_log.read_text())
 
         sc_log.unlink()
-        fail_res = self.bash(
-            'auth_gdrive',
-            env=dict(base_env, UNIT_LINE='rclone-gdrive-bisync.timer disabled', ENABLE_RC='1'),
-        )
+        fail_res = self.bash('auth_gdrive', env=self.gdrive_env(ENABLE_RC='1'))
         self.assertEqual(fail_res.returncode, 0, fail_res.stderr)
         self.assertIn('enable --now rclone-gdrive-bisync.timer', sc_log.read_text())
         self.assertIn('Could not enable rclone-gdrive-bisync.timer', fail_res.stderr)
+
+    def test_auth_gdrive_never_resyncs_without_a_terminal_unless_confirmed(self):
+        env = self.gdrive_env(marker=False)
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('Run \'mise run auth -- --step gdrive\' in a terminal to review and confirm', res.stderr)
+        self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
+        # A running sync is stopped before anything else touches the baseline.
+        self.assertIn('--user stop rclone-gdrive-bisync.service', (self.root / 'systemctl.log').read_text())
+        res = self.bash('auth_gdrive', env=dict(env, GDRIVE_RESYNC_CONFIRMED='1'), stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('--resync', (self.root / 'rclone.log').read_text())
+
+    def test_auth_gdrive_refuses_settings_the_timer_would_not_use(self):
+        env = self.gdrive_env(marker=False, GDRIVE_LOCAL_DIR=str(self.root / 'Elsewhere'),
+                              GDRIVE_RESYNC_CONFIRMED='1')
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("don't match what the sync timer uses", res.stderr)
+        self.assertIn(f'local folder is {self.root / "Elsewhere"}', res.stderr)
+        self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
+        # Without the dotfiles' timer there is nothing to disagree with.
+        res = self.bash('auth_gdrive', env=dict(env, UNIT_LINE=''), stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_write_gdrive_rclone_config_preserves_other_remotes(self):
         conf = self.root / 'rclone.conf'

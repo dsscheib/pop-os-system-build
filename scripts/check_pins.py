@@ -74,6 +74,8 @@ PINS = [
     Pin('kicad-python', 'default', 'kicad_python_version', ('pypi', 'kicad-python')),
     Pin('tpm', 'default', 'tpm_commit', ('commit', 'tmux-plugins/tpm')),
     Pin('snapper-rollback', 'default', 'snapper_rollback_commit', ('commit', 'jrabinow/snapper-rollback')),
+    Pin('chezmoi-bootstrap', 'default', 'chezmoi_bootstrap_version',
+        ('github', 'twpayne/chezmoi', r'^chezmoi_[0-9.]+_linux_amd64\.tar\.gz$')),
     Pin('llvm', 'default', 'llvm_version', ('llvm',), bumpable=False,
         note='apt.llvm.org also carries pre-release branches; confirm the new major is released '
              '(releases.llvm.org), then set llvm_version in 00-defaults.yml'),

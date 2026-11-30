@@ -11,6 +11,9 @@ ubuntu_version: "{{ ansible_facts['distribution_version'] }}"
 
 # System role behavior
 system_apt_upgrade: true
+# Chezmoi that `mise run auth` runs on a fresh machine, before your dotfiles
+# (and their Mise pins) exist. Bump with: mise run pins -- --bump chezmoi-bootstrap
+chezmoi_bootstrap_version: "v2.74.2"
 snapper_rollback_commit: "04488f2350e8ec214277fe7de608492a9ee665a7"
 install_samsung_970_evo_nvme_rule: false
 
