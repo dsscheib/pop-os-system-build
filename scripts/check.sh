@@ -18,8 +18,10 @@ for folder in ('scripts', 'tests'):
     for path in Path(folder).glob('*.py'):
         ast.parse(path.read_text(), filename=str(path))
 
+# Skip ansible/.ansible: gitignored collections installed by local Ansible tools.
 for path in sorted(Path('ansible').rglob('*.yml')):
-    yaml.safe_load(path.read_text())
+    if '.ansible' not in path.parts:
+        yaml.safe_load(path.read_text())
 PY
 if command -v ansible-playbook >/dev/null; then
   ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg" ansible-playbook -i ansible/inventory/hosts.yml --syntax-check ansible/playbook.yml
