@@ -103,6 +103,15 @@ def tilde(path):
     return f'~/{path.relative_to(home)}' if path.is_relative_to(home) else str(path)
 
 
+def bullets(paths, indent=6, limit=10):
+    """File paths one per line, for lists too long to read on one line."""
+    pad = ' ' * indent
+    lines = [f'\n{pad}- {path}' for path in paths[:limit]]
+    if len(paths) > limit:
+        lines.append(f'\n{pad}  ...and {len(paths) - limit} more')
+    return ''.join(lines)
+
+
 def listing(paths, limit=5):
     shown = ', '.join(paths[:limit])
     return shown + (f' and {len(paths) - limit} more' if len(paths) > limit else '')
@@ -146,7 +155,7 @@ def _sync_problems(state, pull, push, status, commit_fix=None):
         problems.append(Problem(f'{plural(state.ahead, "commit")} not pushed to GitHub yet', push,
                                 blocking=False))
     if state.changed:
-        problems.append(Problem(f'{plural(len(state.changed), "uncommitted change")}: {listing(state.changed)}',
+        problems.append(Problem(f'{plural(len(state.changed), "uncommitted change")}:{bullets(state.changed)}',
                                 commit_fix or f'review with {status}, then commit or discard them'))
     return problems
 
@@ -245,7 +254,7 @@ def sync_dotfiles(ask):
     captured = [p for p in state.changed if any(Path(p).is_relative_to(area) for area in areas)]
     other = [p for p in state.changed if p not in captured]
     if captured:
-        print(f'Files update saved to your dotfiles, not committed yet: {listing(captured)}')
+        print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2)}')
         if ask and confirm('Commit and push them?'):
             if not (run_step(source, 'add', '--', *areas)
                     and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE)
@@ -264,7 +273,7 @@ def sync_dotfiles(ask):
         else:
             print('Push them with: chezmoi git -- push')
     if other:
-        print(f'[WARN] Other uncommitted changes in your dotfiles, left for you: {listing(other)}. '
+        print(f'[WARN] Other uncommitted changes in your dotfiles, left for you:{bullets(other, indent=2)}\n'
               'Review them with: chezmoi git -- status')
     return 0
 
