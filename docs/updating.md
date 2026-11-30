@@ -17,6 +17,9 @@ A good rhythm: run `mise run update` weekly, and bump pins about once a month.
 | `nvim` | `Lazy! sync`: updates Neovim plugins and `~/.config/nvim/lazy-lock.json` |
 | `tmux` | Updates tmux plugins through TPM |
 | `mise` | Lists dev tools with newer releases than your pinned versions (report only) |
+| `dotfiles` | Copies AI memory files (Claude projects already in your dotfiles, Codex `memories*/`) and Mise lockfiles that this machine changed, created or deleted into your Chezmoi source, so `chezmoi apply` and `mise run apply` don't stop on them. Changes pulled from another machine are left for `chezmoi apply`. It prints the `chezmoi git` command that commits just those folders. |
+
+For those files this machine wins: if two machines change the same memory file before syncing, the one that commits last wins. A Claude project's memories sync only once its folder is in your dotfiles; the step lists new projects that have memories, with the `chezmoi add` command for each. `mise run apply` does the same capture before it applies your dotfiles.
 
 Options: `--yes`, `--skip STEP[,STEP]`, `--only STEP[,STEP]`, `--bump-mise`. For example, `mise run update --skip firmware,nvim`. Run `mise run update -- --help` for the full list (without the `--`, Mise shows its own task help instead).
 
@@ -35,11 +38,11 @@ alias update="mise -C ~/github/pop-os-system-build run update"
 ```bash
 mise run update --only mise                # see what's behind
 mise run update --only mise --bump-mise    # bump everything, then re-add the config to Chezmoi
-chezmoi git -- status                      # review (new locks/ folders show as untracked)
+chezmoi git -- status                      # review (new locks/ folders show as untracked, old ones as deleted)
 chezmoi git -- add dot_config/mise && chezmoi git -- commit -m "Bump Mise tools" && chezmoi git -- push
 ```
 
-`--bump-mise` moves every tool to its newest release, **including new major versions** (Node 24 → 26, for example). To bump only some tools, run it by hand from your home directory: `mise upgrade --bump uv rust`, then `chezmoi re-add ~/.config/mise/config.toml ~/.config/mise/mise.lock && chezmoi add ~/.config/mise/locks`. The lock folders need `add`, not `re-add`: npm and pipx tools get a new `locks/<tool>/<version>/` folder that `re-add` skips, and without it `mise install` fails on your other machines. Don't `chezmoi add` all of `~/.config/mise`, and don't commit with `add -A`: either can commit a file holding tokens, unencrypted. If a bump breaks something, revert the dotfiles commit and run `chezmoi apply`; Mise reinstalls the previous versions.
+`--bump-mise` moves every tool to its newest release, **including new major versions** (Node 24 → 26, for example). To bump only some tools, run it by hand from your home directory: `mise upgrade --bump uv rust`, then `chezmoi re-add ~/.config/mise/config.toml ~/.config/mise/mise.lock && mise run update --only dotfiles`. The `dotfiles` step picks up the lock folders: npm and pipx tools get a new `locks/<tool>/<version>/` folder that `re-add` skips (without it `mise install` fails on your other machines), and the old version's folder is deleted, which `chezmoi add` doesn't carry over. Don't `chezmoi add` all of `~/.config/mise`, and don't commit with `add -A`: either can commit a file holding tokens, unencrypted. If a bump breaks something, revert the dotfiles commit and run `chezmoi apply`; Mise reinstalls the previous versions.
 
 ## Bumping this repo's pins
 

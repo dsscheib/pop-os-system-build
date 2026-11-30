@@ -29,6 +29,27 @@
         path: "{{ workstation_home }}/.local/share/chezmoi/.git"
       register: workstation_chezmoi_repo_stat
 
+    # AI agents rewrite their memory files and `mise upgrade` replaces its
+    # lockfiles; for those this machine wins, so copy its changes into the
+    # dotfiles source instead of stopping on them below.
+    - name: Capture AI memory files and Mise lockfiles changed on this machine
+      ansible.builtin.command:
+        argv: "{{ ['python3', repo_root ~ '/scripts/chezmoi_capture.py'] + (['--dry-run'] if ansible_check_mode else []) }}"
+      environment:
+        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+      register: workstation_chezmoi_capture
+      changed_when: workstation_chezmoi_capture.stdout is search('^Captured', multiline=True)
+      check_mode: false
+      when:
+        - workstation_chezmoi_which.rc == 0
+        - workstation_chezmoi_repo_stat.stat.exists
+
+    - name: Report captured dotfiles
+      ansible.builtin.debug:
+        msg: "{{ workstation_chezmoi_capture.stdout_lines }}"
+      when:
+        - workstation_chezmoi_capture.stdout | default('') | length > 0
+
     - name: Check Chezmoi pending drift
       ansible.builtin.command:
         argv:
@@ -49,6 +70,8 @@
           - python3
           - "{{ repo_root }}/scripts/chezmoi_conflicts.py"
         stdin: "{{ workstation_chezmoi_status.stdout }}"
+      environment:
+        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
       register: workstation_chezmoi_conflicts
       changed_when: false
       check_mode: false
