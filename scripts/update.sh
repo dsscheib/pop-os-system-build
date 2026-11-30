@@ -34,7 +34,8 @@ Options:
   --skip STEP[,STEP]   Skip these steps
   --only STEP[,STEP]   Run only these steps
   --bump-mise          Also run `mise upgrade --bump` and re-add the Mise config to Chezmoi
-                       (you review and commit the dotfiles change)
+                       (you review and commit the dotfiles change). First pulls your
+                       dotfiles with `chezmoi update` if they're behind their remote.
   -h, --help           Show this help
 EOF
 }
@@ -133,6 +134,7 @@ step_tmux() {
 step_mise() {
   command -v mise >/dev/null || return 3
   local outdated rc=0
+  if (( BUMP_MISE )); then sync_dotfiles_before_bump || return 1; fi
   # Plain `mise outdated` only looks inside each pinned version, so exact pins
   # never show. --bump lists every newer release. Run from $HOME so only the
   # global (dotfiles) config is considered, not a project's mise.toml.
@@ -149,6 +151,30 @@ step_mise() {
   fi
   (( BUMP_MISE )) || return 0
   bump_mise_tools
+}
+
+# A bump from out-of-date dotfiles makes a commit that can't be pushed, for
+# example when another machine already bumped the same tools. Pull and apply
+# newer dotfiles first, so the bump starts from the latest Mise config.
+sync_dotfiles_before_bump() {
+  command -v chezmoi >/dev/null || return 0
+  local source behind
+  source=$(chezmoi source-path 2>/dev/null) && [[ -d $source/.git ]] || return 0
+  if ! git -C "$source" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
+    log_warn "Your dotfiles branch has no remote to pull from; bumping without checking for newer dotfiles."
+    return 0
+  fi
+  if ! git -C "$source" fetch --quiet; then
+    log_error "Couldn't fetch your dotfiles to check for newer commits, so nothing was bumped. Try again when you're online."
+    return 1
+  fi
+  behind=$(git -C "$source" rev-list --count 'HEAD..@{upstream}') || return 1
+  (( behind > 0 )) || return 0
+  log_info "Your dotfiles are $behind commit(s) behind their remote; pulling them first with: chezmoi update"
+  if ! chezmoi update; then
+    log_error "'chezmoi update' failed, so nothing was bumped. Fix what it reported, then run this again."
+    return 1
+  fi
 }
 
 bump_mise_tools() {
