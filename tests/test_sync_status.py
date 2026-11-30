@@ -1,0 +1,161 @@
+"""Unit tests for scripts/sync_status.py, using real git repositories with a local bare remote."""
+import importlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'scripts'))
+sync_status = importlib.import_module('sync_status')
+
+IDENTITY = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@example.invalid',
+            'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@example.invalid'}
+
+
+class SyncStatusTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='pop-sync-test-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        patcher = mock.patch.dict(os.environ, dict(IDENTITY, HOME=str(self.root / 'home')))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def git(self, cwd, *args):
+        return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+    def commit(self, cwd, name, text='x'):
+        (Path(cwd) / name).parent.mkdir(parents=True, exist_ok=True)
+        (Path(cwd) / name).write_text(text)
+        self.git(cwd, 'add', name)
+        self.git(cwd, 'commit', '-q', '-m', name)
+
+    def clones(self):
+        """Return (this machine's clone, another machine's clone) of one remote."""
+        remote = self.root / 'remote.git'
+        self.git(self.root, 'init', '-q', '--bare', '-b', 'main', str(remote))
+        other = self.root / 'other'
+        self.git(self.root, 'clone', '-q', str(remote), str(other))
+        self.commit(other, 'README')
+        self.git(other, 'push', '-q', 'origin', 'HEAD:main')
+        mine = self.root / 'mine'
+        self.git(self.root, 'clone', '-q', str(remote), str(mine))
+        return mine, other
+
+    def test_state_counts_commits_both_ways_and_uncommitted_files(self):
+        mine, other = self.clones()
+        self.commit(other, 'theirs')
+        self.git(other, 'push', '-q')
+        self.commit(mine, 'ours')
+        (mine / 'new dir').mkdir()
+        (mine / 'new dir/file').write_text('x')
+        state = sync_status.git_state(mine)
+        self.assertEqual((state.branch, state.default_branch), ('main', 'main'))
+        self.assertEqual((state.ahead, state.behind), (1, 1))
+        self.assertEqual(state.changed, ['new dir/file'])
+        self.assertIsNone(state.fetch_error)
+
+    def test_state_reports_unreachable_remote_and_non_repos(self):
+        mine, _ = self.clones()
+        shutil.rmtree(self.root / 'remote.git')
+        self.assertTrue(sync_status.git_state(mine).fetch_error)
+        self.assertIsNone(sync_status.git_state(self.root))
+
+    def test_repo_problems_name_the_fix(self):
+        mine, other = self.clones()
+        self.assertEqual(sync_status.repo_problems(sync_status.git_state(mine)), [])
+        self.commit(other, 'theirs')
+        self.git(other, 'push', '-q')
+        self.git(mine, 'switch', '-q', '-c', 'test-branch', '--track', 'origin/main')
+        problems = sync_status.repo_problems(sync_status.git_state(mine))
+        self.assertEqual([p.summary for p in problems], ['on branch test-branch, not main',
+                                                         '1 commit behind GitHub'])
+        self.assertIn('switch main', problems[0].fix)
+        self.assertIn('pull --rebase --autostash', problems[1].fix)
+
+    def run_check(self, problems, tty=True, answer='n'):
+        state = sync_status.GitState(Path('/x'), 'main', 'origin/main')
+        err = io.StringIO()
+        with mock.patch.object(sync_status, 'git_state', return_value=state), \
+                mock.patch.object(sync_status, 'repo_problems', return_value=problems), \
+                mock.patch.object(sync_status, 'interactive', return_value=tty), \
+                mock.patch('builtins.input', return_value=answer) as asked, redirect_stderr(err):
+            code = sync_status.check_repo(Path('/x'), ask=True)
+        return code, asked.called, err.getvalue()
+
+    def test_check_repo_asks_only_about_problems_worth_stopping_for(self):
+        behind = [sync_status.Problem('1 commit behind GitHub', 'git pull')]
+        self.assertEqual(self.run_check(behind, answer='n')[:2], (1, True))
+        self.assertEqual(self.run_check(behind, answer='y')[:2], (0, True))
+        code, asked, err = self.run_check(behind, tty=False)
+        self.assertEqual((code, asked), (0, False))  # Without a terminal it only warns.
+        self.assertIn('Fix: git pull', err)
+        offline = [sync_status.Problem("couldn't check GitHub", 'check your network', blocking=False)]
+        self.assertEqual(self.run_check(offline)[:2], (0, False))
+        self.assertEqual(self.run_check([])[:2], (0, False))
+
+    def run_sync(self, source, answers, update_ok=True):
+        out = io.StringIO()
+        with mock.patch.object(sync_status, 'dotfiles_source', return_value=source), \
+                mock.patch.object(sync_status, 'committable', return_value=['dot_claude', 'dot_config/mise/config.toml']), \
+                mock.patch.object(sync_status, 'interactive', return_value=True), \
+                mock.patch.object(sync_status, 'chezmoi_update', return_value=update_ok) as update, \
+                mock.patch('builtins.input', side_effect=answers), redirect_stdout(out), \
+                redirect_stderr(io.StringIO()):
+            code = sync_status.sync_dotfiles(ask=True)
+        return code, update.called, out.getvalue()
+
+    def test_sync_commits_and_pushes_only_captured_files(self):
+        mine, _ = self.clones()
+        (mine / 'dot_claude/memory').mkdir(parents=True)
+        (mine / 'dot_claude/memory/note.md').write_text('remember')
+        (mine / 'dot_config/mise').mkdir(parents=True)
+        (mine / 'dot_config/mise/config.toml').write_text('[tools]')
+        (mine / 'dot_config/mise/private_secrets.toml').write_text('TOKEN=1')
+        (mine / 'stray-secret.env').write_text('TOKEN=1')
+        code, _, out = self.run_sync(mine, ['y'])
+        self.assertEqual(code, 0)
+        self.assertIn('Committed and pushed.', out)
+        pushed = self.git(self.root / 'remote.git', 'log', '-1', '--name-only', '--format=')
+        self.assertEqual(pushed.split(), ['dot_claude/memory/note.md', 'dot_config/mise/config.toml'])
+        self.assertIn('stray-secret.env', out)  # Reported, never committed.
+        self.assertEqual(self.git(mine, 'status', '--porcelain', '--untracked-files=all').split('\n')[:2],
+                         ['?? dot_config/mise/private_secrets.toml', '?? stray-secret.env'])
+
+    def test_sync_declined_prints_the_commands(self):
+        mine, _ = self.clones()
+        (mine / 'dot_claude').mkdir()
+        (mine / 'dot_claude/note.md').write_text('remember')
+        code, _, out = self.run_sync(mine, ['n'])
+        self.assertEqual(code, 0)
+        self.assertIn('chezmoi git -- add dot_claude', out)
+        self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
+
+    def test_sync_pulls_first_when_behind(self):
+        mine, other = self.clones()
+        self.commit(other, 'theirs')
+        self.git(other, 'push', '-q')
+        code, updated, out = self.run_sync(mine, ['n'])
+        self.assertEqual((code, updated), (0, False))
+        self.assertIn('Pull them with: chezmoi update', out)
+        code, updated, _ = self.run_sync(mine, ['y'], update_ok=False)
+        self.assertEqual((code, updated), (1, True))
+
+    def test_sync_offers_to_push_unpushed_commits(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'ours')
+        code, _, out = self.run_sync(mine, ['y'])
+        self.assertEqual(code, 0)
+        self.assertIn('Pushed.', out)
+        self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '0\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

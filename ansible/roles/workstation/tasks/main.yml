@@ -80,16 +80,24 @@
         - workstation_chezmoi_repo_stat.stat.exists
         - (workstation_chezmoi_status.stdout | default('') | trim) | length > 0
 
+    - name: Describe Chezmoi targets changed outside Chezmoi
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ repo_root }}/scripts/chezmoi_conflicts.py"
+          - --explain
+        stdin: "{{ workstation_chezmoi_status.stdout }}"
+      environment:
+        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+      register: workstation_chezmoi_conflict_report
+      changed_when: false
+      when:
+        - not ansible_check_mode
+        - workstation_chezmoi_conflicts.stdout_lines | default([]) | length > 0
+
     - name: Stop on Chezmoi targets changed outside Chezmoi
-      vars:
-        workstation_chezmoi_conflict_msg: >-
-          These files changed since Chezmoi last wrote them, so 'chezmoi apply' would stop to ask
-          before overwriting them: {{ workstation_chezmoi_conflicts.stdout_lines | join(', ') }}.
-          Review each with 'chezmoi diff ~/<path>'. Keep the dotfiles version with
-          'chezmoi apply --force ~/<path>', or keep a file's local version with
-          'chezmoi re-add ~/<path>'. Then run this again.
       ansible.builtin.fail:
-        msg: "{{ workstation_chezmoi_conflict_msg }}"
+        msg: "{{ workstation_chezmoi_conflict_report.stdout }}"
       when:
         - not ansible_check_mode
         - workstation_chezmoi_conflicts.stdout_lines | default([]) | length > 0

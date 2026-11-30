@@ -13,6 +13,16 @@ Usage: ./scripts/ansible_run.sh <apply|plan|role|lint> [args...]
 EOF
 }
 
+# Warn when this checkout is behind GitHub, has uncommitted changes or is on another
+# branch. With "ask" (apply and role, which change the system) it asks whether to go on.
+# POP_SKIP_REPO_CHECK=1 skips it.
+check_repo() {
+  [[ ${POP_SKIP_REPO_CHECK:-} == 1 ]] && return 0
+  local -a ask=()
+  [[ ${1:-} == ask ]] && ask=(--ask)
+  python3 "$SCRIPT_DIR/sync_status.py" repo "${ask[@]}"
+}
+
 require_ansible_playbook() {
   command -v ansible-playbook >/dev/null 2>&1 || {
     echo "ansible-playbook not found. Run ./bootstrap.sh first." >&2
@@ -30,11 +40,13 @@ shift
 case "$action" in
   apply)
     require_ansible_playbook
+    check_repo ask || exit 1
     exec ansible-playbook -i "$REPO_ROOT/ansible/inventory/hosts.yml" \
       "$REPO_ROOT/ansible/playbook.yml" --ask-become-pass "$@"
     ;;
   plan)
     require_ansible_playbook
+    check_repo || true
     exec ansible-playbook -i "$REPO_ROOT/ansible/inventory/hosts.yml" \
       "$REPO_ROOT/ansible/playbook.yml" --check --diff --ask-become-pass "$@"
     ;;
@@ -46,6 +58,7 @@ case "$action" in
     tags=$1
     shift
     require_ansible_playbook
+    check_repo ask || exit 1
     exec ansible-playbook -i "$REPO_ROOT/ansible/inventory/hosts.yml" \
       "$REPO_ROOT/ansible/playbook.yml" --ask-become-pass --tags "$tags" "$@"
     ;;

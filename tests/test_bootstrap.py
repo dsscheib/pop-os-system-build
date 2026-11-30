@@ -246,7 +246,7 @@ install_mise
         stub = stub_dir / 'ansible-playbook'
         stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
         stub.chmod(0o755)
-        env = dict(os.environ, PATH=f'{stub_dir}:{os.environ.get("PATH", "")}')
+        env = dict(os.environ, PATH=f'{stub_dir}:{os.environ.get("PATH", "")}', POP_SKIP_REPO_CHECK='1')
 
         missing_tag = subprocess.run(
             ['bash', str(REPO / 'scripts/ansible_run.sh'), 'role'],
@@ -287,6 +287,37 @@ install_mise
             self.assertIn('--tags', mise_lines)
             self.assertEqual(mise_lines[mise_lines.index('--tags') + 1], 'stm32')
             self.assertIn('--check', mise_lines)
+
+    def test_ansible_run_checks_the_repo_before_changing_the_system(self):
+        stub_dir = self.root / 'bin'
+        stub_dir.mkdir()
+        log = self.root / 'calls.log'
+        for name, code in (('ansible-playbook', 0), ('python3', 1)):
+            stub = stub_dir / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit {code}\n')
+            stub.chmod(0o755)
+        env = dict(os.environ, PATH=f'{stub_dir}:{os.environ.get("PATH", "")}')
+        env.pop('POP_SKIP_REPO_CHECK', None)
+        script = str(REPO / 'scripts/ansible_run.sh')
+        check = f'python3 {REPO}/scripts/sync_status.py repo'
+        for action, args, asks in (('apply', [], True), ('role', ['stm32'], True), ('plan', [], False)):
+            with self.subTest(action=action):
+                log.unlink(missing_ok=True)
+                result = subprocess.run(['bash', script, action, *args], env=env,
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                calls = log.read_text().splitlines()
+                if asks:
+                    # The check said stop, so Ansible never ran.
+                    self.assertEqual(calls, [f'{check} --ask'])
+                    self.assertEqual(result.returncode, 1)
+                else:
+                    # plan only warns: it runs whatever the check says.
+                    self.assertEqual(calls[0], check)
+                    self.assertTrue(calls[1].startswith('ansible-playbook '))
+        log.unlink()
+        subprocess.run(['bash', script, 'apply'], env=dict(env, POP_SKIP_REPO_CHECK='1'),
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertFalse(any(c.startswith('python3') for c in log.read_text().splitlines()))
 
     def test_ansible_yaml_files_parse_cleanly(self):
         yaml_files = project_yaml_files()
