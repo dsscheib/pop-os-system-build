@@ -1,0 +1,105 @@
+---
+# Run from the playbook's pre_tasks, before any role changes the system, so a
+# machine without the Btrfs layout stops before packages are installed.
+- name: Check root filesystem type
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -n
+      - -o
+      - FSTYPE
+      - --mountpoint
+      - /
+  register: snapper_root_fstype
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check root subvolume mount
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -n
+      - -o
+      - FSROOT
+      - --mountpoint
+      - /
+  register: snapper_root_fsroot
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check snapshot mount filesystem type
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -n
+      - -o
+      - FSTYPE
+      - --mountpoint
+      - /.snapshots
+  register: snapper_snapshots_fstype
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check snapshot subvolume mount
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -n
+      - -o
+      - FSROOT
+      - --mountpoint
+      - /.snapshots
+  register: snapper_snapshots_fsroot
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check root filesystem UUID
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -n
+      - -o
+      - UUID
+      - --mountpoint
+      - /
+  register: snapper_root_uuid_cmd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check snapshot filesystem UUID
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -n
+      - -o
+      - UUID
+      - --mountpoint
+      - /.snapshots
+  register: snapper_snapshots_uuid_cmd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Verify @ and @snapshots Btrfs mount layout
+  ansible.builtin.assert:
+    that:
+      - snapper_root_fstype.stdout | trim == 'btrfs'
+      - snapper_root_fsroot.stdout | trim == '/@'
+      - snapper_snapshots_fstype.stdout | trim == 'btrfs'
+      - snapper_snapshots_fsroot.stdout | trim == '/@snapshots'
+      - snapper_root_uuid_cmd.stdout | trim != ''
+      - snapper_root_uuid_cmd.stdout | trim == snapper_snapshots_uuid_cmd.stdout | trim
+    fail_msg: >-
+      Root must mount /@ and /.snapshots must mount /@snapshots from the same
+      Btrfs filesystem before configuring Snapper. Nothing has been changed yet.
+      Run sudo ./preboot/setup_btrfs_snapper.sh after converting the disk, or set
+      enable_snapper: false in ansible/group_vars/all/local.yml.
+
+- name: Record root Btrfs filesystem UUID
+  ansible.builtin.set_fact:
+    snapper_root_uuid: "{{ snapper_root_uuid_cmd.stdout | trim }}"

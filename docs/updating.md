@@ -28,7 +28,7 @@ Everything else updates itself or is covered below under [When something goes wr
    - **Dev tools listed as outdated?** That's only a report. See [Monthly](#monthly-newer-dev-tools) when you want them.
 8. If the kernel was updated, reboot when convenient.
 
-That's it. A snapshot is taken before and after every APT upgrade, so a bad update can be undone (see [Undo a bad system update](#undo-a-bad-system-update)).
+That's it. If you set up Snapper (step 1 of the README's fresh install), a snapshot is taken before and after every APT upgrade, so a bad update can be undone (see [Undo a bad system update](#undo-a-bad-system-update)).
 
 ### What `update` does
 
@@ -264,7 +264,7 @@ Before `mise run apply` or `mise run role` changes anything, it checks this repo
 
 ### Undo a bad system update
 
-Every APT upgrade takes a Snapper snapshot before and after.
+This needs Snapper (step 1 of the README's fresh install). With it, every APT upgrade takes a snapshot before and after. If taking a snapshot fails, the upgrade still runs, so check `sudo snapper list` for the pair before relying on it.
 
 1. List the snapshots and note the number in the `#` column of the "pre" snapshot from before the bad upgrade:
 

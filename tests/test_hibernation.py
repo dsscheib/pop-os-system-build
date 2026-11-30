@@ -207,6 +207,30 @@ class HibernationTests(unittest.TestCase):
         self.assertEqual(sum(call[0] == 'swapon' and '--priority' in call
                              for call in self.setup.calls), 0)
 
+    def test_resume_backup_never_lands_where_mkinitramfs_reads_it(self):
+        # mkinitramfs sources every file in conf.d; a backup there would be read
+        # after `resume` and put the old RESUME= back.
+        conf = self.setup.path(hibernation.INITRAMFS_TOOLS_CONF)
+        conf.parent.mkdir(parents=True)
+        conf.write_text('RESUME=none\n')
+        self.assertTrue(self.setup.configure())
+        self.assertEqual(sorted(p.name for p in conf.parent.iterdir()), ['resume'])
+        backup = self.setup.path(hibernation.BACKUP_DIR) / 'resume.pre-hibernation'
+        self.assertEqual(backup.read_text(), 'RESUME=none\n')
+
+    def test_a_backup_left_in_conf_d_by_an_older_version_is_moved_out(self):
+        conf = self.setup.path(hibernation.INITRAMFS_TOOLS_CONF)
+        conf.parent.mkdir(parents=True)
+        conf.write_text('RESUME=UUID=aaaa-bbbb\n')
+        stale = conf.with_name('resume.pre-hibernation')
+        stale.write_text('RESUME=none\n')
+        self.setup.configure()
+        self.assertFalse(stale.exists())
+        backup = self.setup.path(hibernation.BACKUP_DIR) / 'resume.pre-hibernation'
+        self.assertEqual(backup.read_text(), 'RESUME=none\n')
+        # The initramfs still held the stale override, so it must be rebuilt.
+        self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
+
     def test_replacing_an_older_sleep_hook_leaves_no_second_hook(self):
         # systemd-sleep runs every executable in the hook directory, so a backup
         # copy of the old hook would run as well.

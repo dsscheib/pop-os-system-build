@@ -71,7 +71,7 @@ main() {
     if (( hibernation )); then exec sudo -- "$PREBOOT_DIR/${BASH_SOURCE[0]##*/}";
     else exec sudo -- "$PREBOOT_DIR/${BASH_SOURCE[0]##*/}" --skip-hibernation; fi
   fi
-  require_commands findmnt python3 apt-get apt-config flock
+  require_commands cmp findmnt python3 apt-get apt-config flock
   local os_id
   os_id=$(awk -F= '$1 == "ID" {gsub(/"/, "", $2); print $2}' /etc/os-release)
   case "$os_id" in pop|ubuntu|debian) ;; *) die "Snapper setup supports Pop!_OS, Ubuntu and Debian." ;; esac
@@ -88,14 +88,16 @@ main() {
   git -C "$WORK_DIR/rollback" checkout --detach "$commit"
   [[ $(git -C "$WORK_DIR/rollback" rev-parse HEAD) == "$commit" ]] || die "Rollback commit verification failed."
   install -o root -g root -m 0755 "$WORK_DIR/rollback/snapper-rollback.py" /usr/local/bin/snapper-rollback
-  local backup=""
-  if [[ -f /etc/snapper-rollback.conf ]]; then
-    backup=$(mktemp /etc/snapper-rollback.conf.backup.XXXXXX)
-    cp -a /etc/snapper-rollback.conf "$backup"
-  fi
-  local config="$WORK_DIR/rollback.conf"
+  local backup="" config="$WORK_DIR/rollback.conf"
   printf '[root]\ndev = /dev/disk/by-uuid/%s\nsubvol_main = @\nsubvol_snapshots = @snapshots\nmountpoint = /btrfsroot\n' "$(findmnt -n -o UUID --mountpoint /)" > "$config"
-  install -o root -g root -m 0644 "$config" /etc/snapper-rollback.conf
+  # Back up and replace only when it differs, so reruns don't pile up backups.
+  if ! cmp -s "$config" /etc/snapper-rollback.conf; then
+    if [[ -f /etc/snapper-rollback.conf ]]; then
+      backup=$(mktemp /etc/snapper-rollback.conf.backup.XXXXXX)
+      cp -a /etc/snapper-rollback.conf "$backup"
+    fi
+    install -o root -g root -m 0644 "$config" /etc/snapper-rollback.conf
+  fi
   if (( hibernation )); then python3 "$SCRIPT_DIR/scripts/configure_hibernation.py"; fi
   configure_snapper
   setup_apt_snapshots

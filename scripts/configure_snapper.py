@@ -23,10 +23,18 @@ def update(text, settings):
     return text
 
 
-def configure(root_config, default_config, initialize=False):
+TEMPLATES = ('/etc/snapper/config-templates/default', '/usr/share/snapper/config-templates/default')
+
+
+def configure(root_config, default_config, initialize=False, templates=TEMPLATES):
     root = Path(root_config)
     defaults = Path(default_config)
     text = root.read_text()
+    # A config still identical to Snapper's template was copied by a run that stopped
+    # before this script finished: finish initializing it instead of treating it as
+    # someone's existing config (some templates even leave SUBVOLUME empty).
+    if not initialize and any(Path(t).is_file() and Path(t).read_text() == text for t in templates):
+        initialize = True
     values = read_assignments(text)
     if not initialize and values.get('SUBVOLUME', '/') != '/':
         raise ValueError('Existing root Snapper config describes another subvolume')

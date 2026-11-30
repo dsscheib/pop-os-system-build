@@ -523,6 +523,20 @@ main "$1"
         self.assertEqual(values['NUMBER_LIMIT'], '10')
         self.assertEqual(values['TIMELINE_CREATE'], 'no')
 
+    def test_snapper_finishes_a_template_left_by_an_interrupted_run(self):
+        template = self.root / 'template'
+        template.write_text('SUBVOLUME=""\nFSTYPE=""\nNUMBER_LIMIT="50"\n')
+        root = self.root / 'root-config'
+        root.write_text(template.read_text())  # Copied, then the run stopped.
+        snapper_config.configure(root, self.root / 'defaults', templates=(str(template),))
+        values = snapper_config.read_assignments(root.read_text())
+        self.assertEqual(values['SUBVOLUME'], '/')
+        self.assertEqual(values['NUMBER_LIMIT'], '10')
+        # A config someone edited is still theirs: it isn't re-initialized.
+        root.write_text('SUBVOLUME="/"\nNUMBER_LIMIT="42"\n')
+        snapper_config.configure(root, self.root / 'defaults', templates=(str(template),))
+        self.assertEqual(snapper_config.read_assignments(root.read_text())['NUMBER_LIMIT'], '42')
+
     def test_snapper_rejects_incorrect_mounted_root(self):
         result = self.bash('findmnt() { if [[ $3 == FSTYPE ]]; then printf btrfs; else printf /@/nested; fi; }; verify_subvolumes',
                            script='preboot/setup_btrfs_snapper.sh')
@@ -640,13 +654,62 @@ begin_install "$1/second"
         result = self.bash('''
 lsblk() {
   if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
-  elif [[ "$*" == *"-dnro PKNAME"* ]]; then printf 'nvme0n1\\n'; fi
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then printf '/dev/nvme0n1p3 part\\n/dev/nvme0n1 disk\\n'; fi
 }
 findmnt() { printf '/dev/nvme0n1p3[/@]\\n'; }
 verify_disk_is_secondary /dev/nvme0n1
 ''', script='preboot/setup_secondary_btrfs_drive.sh')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Refusing to operate on system disk', result.stderr)
+
+    def test_secondary_btrfs_rejects_system_disk_under_luks_and_lvm(self):
+        # Pop!_OS's encrypted install: / on LVM, on LUKS, on a partition of the OS disk.
+        result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then
+    printf '/dev/mapper/data-root lvm\\n/dev/mapper/cryptdata crypt\\n/dev/nvme0n1p3 part\\n/dev/nvme0n1 disk\\n'
+  fi
+}
+findmnt() { [[ "$*" == *"--mountpoint / "* || "${@: -1}" == / ]] && printf '/dev/mapper/data-root\\n'; }
+verify_disk_is_secondary /dev/nvme0n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to operate on system disk /dev/nvme0n1 (backing /)', result.stderr)
+
+    def test_secondary_btrfs_refuses_when_the_backing_disk_is_unknown(self):
+        result = self.bash('''
+lsblk() { [[ "$*" == *"-dnro TYPE"* ]] && printf 'disk\\n'; return 0; }
+findmnt() { [[ "${@: -1}" == / ]] && printf '/dev/mapper/mystery\\n'; }
+verify_disk_is_secondary /dev/nvme1n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Can't tell which disk backs /", result.stderr)
+
+    def test_secondary_btrfs_accepts_a_separate_disk(self):
+        result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then printf '/dev/mapper/data-root lvm\\n/dev/nvme0n1 disk\\n'; fi
+}
+findmnt() { [[ "${@: -1}" == / ]] && printf '/dev/mapper/data-root\\n'; }
+verify_disk_is_secondary /dev/nvme1n1 && echo accepted
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('accepted', result.stdout)
+
+    def test_secondary_btrfs_never_installs_an_fstab_that_fails_verification(self):
+        installed = self.root / 'installed'
+        result = self.bash(f'''
+WORK_DIR=$(mktemp -d)
+blkid() {{ printf 'new-uuid\\n'; }}
+findmnt() {{ [[ "$1" == --verify ]] && return 1; return 0; }}
+install() {{ touch {installed}; }}
+update_fstab_and_mount /dev/nvme1n1p1 ""
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('/etc/fstab is unchanged', result.stderr)
+        self.assertFalse(installed.exists())
 
     def test_secondary_btrfs_requires_format_flag_for_non_btrfs_partition(self):
         result = self.bash('''

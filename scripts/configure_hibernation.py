@@ -27,6 +27,10 @@ SWAP = '/swap/hibernate.swap'
 HIBERNATE_DELAY = '1h'
 INITRAMFS_TOOLS_RESUME = '/usr/share/initramfs-tools/scripts/local-premount/resume'
 INITRAMFS_TOOLS_CONF = '/etc/initramfs-tools/conf.d/resume'
+# mkinitramfs sources every file in conf.d, not just *.conf, so a backup kept
+# beside the original would be read after it and undo RESUME=. Back those up here.
+BACKUP_DIR = '/var/backups/pop-hibernation'
+SOURCED_DIRS = ('/etc/initramfs-tools/conf.d/',)
 DRACUT_MODULES = '/usr/lib/dracut/modules.d'
 # dracut leaves its resume module out of host-only images unless resume= was
 # already on the running kernel's command line; always include it.
@@ -252,14 +256,34 @@ class Hibernation:
     def run(self, *args):
         return subprocess.run(args, check=True, text=True, capture_output=True).stdout.strip()
 
+    def backup_path(self, name):
+        """Where the first copy of `name` is kept before this script changes it."""
+        path = self.path(name)
+        if name.startswith(SOURCED_DIRS):
+            return self.path(BACKUP_DIR) / (path.name + '.pre-hibernation')
+        return path.with_name(path.name + '.pre-hibernation')
+
+    def move_sourced_backups(self):
+        """Move backups that older versions left inside a sourced directory to BACKUP_DIR."""
+        for name in (INITRAMFS_TOOLS_CONF,):
+            stale = self.path(name + '.pre-hibernation')
+            if stale.is_file() and not stale.is_symlink():
+                target = self.backup_path(name)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if target.exists():
+                    stale.unlink()
+                else:
+                    shutil.move(stale, target)
+
     def write(self, name, text, mode=0o644, backup=True):
         path = self.path(name)
         if path.is_symlink():
             raise ValueError(f'Refusing to replace symlink: {name}')
         if path.exists() and path.read_text() == text and (path.stat().st_mode & 0o777) == mode:
             return False
-        copy = path.with_name(path.name + '.pre-hibernation')
+        copy = self.backup_path(name)
         if backup and path.exists() and not copy.exists():
+            copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copy2(path, copy)
         atomic_text(path, text, mode)
         return True
@@ -460,7 +484,9 @@ class Hibernation:
         if self.initramfs == 'dracut':
             resume_changed = self.write(DRACUT_CONF, DRACUT_CONF_TEXT)
         else:
-            resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n')
+            stale = self.path(INITRAMFS_TOOLS_CONF + '.pre-hibernation').exists()
+            self.move_sourced_backups()
+            resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n') or stale
         # The lid uses suspend-then-hibernate: suspend first, hibernate after
         # HIBERNATE_DELAY. If hibernation fails, the machine stays suspended
         # instead of staying awake.

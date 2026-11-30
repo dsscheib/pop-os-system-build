@@ -88,29 +88,48 @@ resolve_target_disk() {
   readlink -f -- "${matches[0]}"
 }
 
+# Print the whole disks a block device sits on, following LUKS, LVM and RAID layers
+# all the way down (`lsblk -s` walks the inverse tree). One level of PKNAME stops at
+# a mapper device, which would let an encrypted system disk pass as "secondary".
+backing_disks() {
+  lsblk -snro PATH,TYPE "$1" 2>/dev/null | awk '$2 == "disk" { print $1 }'
+}
+
+# Whether block device $1 sits on whole disk $2.
+is_backed_by() {
+  local src=$1 disk=$2 backing
+  while IFS= read -r backing; do
+    [[ -n "$backing" ]] || continue
+    [[ $(readlink -f -- "$backing") == "$(readlink -f -- "$disk")" ]] && return 0
+  done < <(backing_disks "$src")
+  return 1
+}
+
 verify_disk_is_secondary() {
-  local disk=$1 mp src parent
+  local disk=$1 mp src
   [[ $(lsblk -dnro TYPE "$disk" 2>/dev/null || true) == "disk" ]] || die "Target must be a whole disk block device: $disk"
 
   for mp in / /boot /boot/efi /recovery /home /.snapshots /swap; do
     src=$(findmnt -n -o SOURCE --mountpoint "$mp" 2>/dev/null || true)
     [[ -n "$src" ]] || continue
     src=${src%%\[*}
-    parent=$(lsblk -dnro PKNAME "$src" 2>/dev/null || true)
-    if [[ "$src" == "$disk" || ( -n "$parent" && "/dev/$parent" == "$disk" ) ]]; then
+    [[ $src == /dev/* ]] || continue
+    if [[ -z $(backing_disks "$src") ]]; then
+      die "Can't tell which disk backs $mp ($src), so refusing to risk formatting it."
+    fi
+    if is_backed_by "$src" "$disk"; then
       die "Refusing to operate on system disk $disk (backing $mp)."
     fi
   done
 }
 
 unmount_existing_target_mounts() {
-  local disk=$1 mp src parent
+  local disk=$1 mp src
   for mp in "$MOUNT_SNAPSHOTS" "$MOUNT_DATA"; do
     if findmnt -n --mountpoint "$mp" >/dev/null 2>&1; then
       src=$(findmnt -n -o SOURCE --mountpoint "$mp")
       src=${src%%\[*}
-      parent=$(lsblk -dnro PKNAME "$src" 2>/dev/null || true)
-      if [[ "$src" == "$disk" || "/dev/$parent" == "$disk" ]]; then
+      if is_backed_by "$src" "$disk"; then
         umount "$mp"
       else
         die "Mountpoint $mp is already mounted from another device ($src)."
@@ -264,6 +283,12 @@ update_fstab_and_mount() {
   render_secondary_fstab /etc/fstab "$uuid" > "$rendered"
 
   if ! cmp -s "$rendered" /etc/fstab; then
+    # A broken fstab can stop the next boot: check it before it replaces the real one.
+    findmnt --verify --tab-file "$rendered" >/dev/null \
+      || die "The new /etc/fstab failed 'findmnt --verify --tab-file $rendered'; /etc/fstab is unchanged."
+    local replaced
+    replaced=$(awk -v a="$MOUNT_DATA" -v b="$MOUNT_SNAPSHOTS" '!/^[[:space:]]*#/ && ($2 == a || $2 == b)' /etc/fstab)
+    [[ -z "$replaced" ]] || log_warn "Replacing these /etc/fstab lines for $MOUNT_DATA:"$'\n'"$replaced"
     if ! compgen -G "/etc/fstab.pre-secondary-btrfs.*" >/dev/null; then
       backup=$(mktemp /etc/fstab.pre-secondary-btrfs.XXXXXX)
       cp -a /etc/fstab "$backup"
