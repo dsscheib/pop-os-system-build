@@ -303,14 +303,28 @@ class Hibernation:
     def mount_info(self, point, field):
         return self.run('findmnt', '-n', '-o', field, '--mountpoint', point)
 
+    def installed(self, package):
+        try:
+            status = self.run('dpkg-query', '-W', '-f=${db:Status-Abbrev}', package)
+        except subprocess.CalledProcessError:
+            return False  # dpkg has never heard of the package.
+        return status[1:2] == 'i'
+
     def initramfs_generator(self):
-        """Return 'initramfs-tools' or 'dracut', whichever builds this system's initramfs."""
+        """Return 'dracut' or 'initramfs-tools', whichever builds this system's initramfs.
+
+        initramfs-tools' scripts can stay on disk beside dracut, as on the fresh
+        Pop!_OS 26.04 install in issue #61, so their files don't show which tool runs.
+        The dracut package conflicts with initramfs-tools, so whether it is installed does.
+        """
+        if self.installed('dracut'):
+            if not any(self.path(DRACUT_MODULES).glob('*resume')):
+                raise ValueError('Install dracut with its resume module first')
+            return 'dracut'
         if self.path(INITRAMFS_TOOLS_RESUME).is_file():
             if 'resume_offset' not in self.read(INITRAMFS_TOOLS_RESUME):
                 raise ValueError('Install initramfs-tools with swap-file resume support first')
             return 'initramfs-tools'
-        if any(self.path(DRACUT_MODULES).glob('*resume')):
-            return 'dracut'
         raise ValueError('Install initramfs-tools, or dracut with its resume module, first')
 
     def preflight(self):

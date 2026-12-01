@@ -34,6 +34,7 @@ class Fixture(hibernation.Hibernation):
         self.fail_publish = False
         self.sleep_override = False
         self.suspend_then_hibernate_override = False
+        self.dracut_installed = False
         # `lsinitrd` output of a Pop!_OS 26.04 dracut image (format from dracut 110).
         self.dracut_listing = '\n'.join(
             f'-rwxr-xr-x   1 root     root        27232 Sep 16 14:55 {name}'
@@ -43,6 +44,10 @@ class Fixture(hibernation.Hibernation):
         self.calls.append(args)
         if self.failure and args[0] == self.failure:
             raise subprocess.CalledProcessError(42, args, stderr='fixture failure')
+        if args[0] == 'dpkg-query':
+            if args[-1] == 'dracut' and self.dracut_installed:
+                return 'ii '
+            raise subprocess.CalledProcessError(1, args, stderr=f'no packages found matching {args[-1]}')
         if args[0] == 'findmnt':
             if '--verify' in args:
                 return ''
@@ -290,11 +295,38 @@ class HibernationTests(unittest.TestCase):
         self.assertFalse((self.root / 'elsewhere').exists())
 
     def use_dracut(self):
-        """Turn the fixture into Pop!_OS 26.04, where dracut replaces initramfs-tools."""
-        self.setup.path(hibernation.INITRAMFS_TOOLS_RESUME).unlink()
+        """Turn the fixture into Pop!_OS 26.04, where dracut builds the initramfs.
+
+        initramfs-tools' resume script stays on disk, as on the fresh install in #61.
+        """
+        self.setup.dracut_installed = True
         module = self.setup.path(hibernation.DRACUT_MODULES + '/74resume/module-setup.sh')
         module.parent.mkdir(parents=True)
         module.write_text('# dracut resume module\n')
+
+    def test_dracut_wins_over_leftover_initramfs_tools_scripts(self):
+        # Regression for #61: the leftover script made it check a dracut image for
+        # initramfs-tools' resume script and fail after rebuilding.
+        self.use_dracut()
+        self.assertTrue(self.setup.path(hibernation.INITRAMFS_TOOLS_RESUME).is_file())
+        self.setup.preflight()
+        self.assertEqual(self.setup.initramfs, 'dracut')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(self.setup.configure())
+        self.assertNotIn('lsinitramfs', [call[0] for call in self.setup.calls])
+
+    def test_dracut_modules_without_the_dracut_package_use_initramfs_tools(self):
+        module = self.setup.path(hibernation.DRACUT_MODULES + '/74resume/module-setup.sh')
+        module.parent.mkdir(parents=True)
+        module.write_text('# from dracut-core alone\n')
+        self.setup.preflight()
+        self.assertEqual(self.setup.initramfs, 'initramfs-tools')
+
+    def test_installed_dracut_without_its_resume_module_is_refused(self):
+        self.setup.dracut_installed = True
+        with self.assertRaisesRegex(ValueError, 'dracut with its resume module'):
+            self.setup.preflight()
+        self.assertFalse(self.setup.path('/swap').exists())
 
     def test_dracut_configuration_includes_resume_module_and_is_repeatable(self):
         self.use_dracut()
@@ -332,6 +364,7 @@ class HibernationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'initramfs-tools, or dracut'):
             self.setup.preflight()
         self.setup.path(hibernation.DRACUT_MODULES + '/74resume').mkdir(parents=True)
+        self.setup.dracut_installed = True
         with patch.object(hibernation.shutil, 'which',
                           side_effect=lambda name: None if name == 'lsinitrd' else '/fixture/tool'):
             with self.assertRaisesRegex(ValueError, 'Required command missing: lsinitrd'):
