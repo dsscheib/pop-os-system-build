@@ -102,7 +102,6 @@
     - name: Sync Herdr agent skills and integrations
       when:
         - playbook_herdr_which.rc == 0
-        - not ansible_check_mode
       tags:
         - ai_agents
         - herdr
@@ -117,6 +116,8 @@
             PATH: "{{ workstation_path }}"
           register: playbook_herdr_skill
           changed_when: false
+          # Read-only: run it in plan too, so the copy below can report a real diff.
+          check_mode: false
 
         - name: Ensure Herdr skill directories exist
           ansible.builtin.file:
@@ -131,6 +132,7 @@
             dest: "{{ item }}/herdr/SKILL.md"
             mode: "0644"
           loop: "{{ herdr_skill_dirs }}"
+          when: not ansible_check_mode or (item ~ '/herdr') is directory
 
         - name: Check Herdr configuration file presence
           ansible.builtin.stat:
@@ -150,6 +152,7 @@
                 PATH: "{{ workstation_path }}"
               register: playbook_herdr_config_check
               changed_when: false
+              check_mode: false
           rescue:
             - name: Warn when Herdr configuration validation failed
               ansible.builtin.debug:
@@ -187,7 +190,9 @@
           register: playbook_herdr_integrations
           changed_when: false
           failed_when: false
-          when: item.rc == 0
+          when:
+            - item.rc == 0
+            - not ansible_check_mode
 
         - name: Warn when Herdr agent integration install failed
           ansible.builtin.debug:

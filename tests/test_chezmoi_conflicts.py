@@ -120,6 +120,15 @@ index 1947862..e5fd5b8 100664
         self.assertIn('and 60 more lines', message)
         self.assertIn("Couldn't show the difference. See it with: chezmoi diff ~/.gone", message)
 
+    def test_skip_captured_leaves_out_files_apply_captures_first(self):
+        status = ('MM .claude/projects/-home-me-repo/memory/MEMORY.md\n'
+                  'MM .config/mise/locks/npm-tool/1.0.0/package.json\n'
+                  'MM .bashrc\n')
+        with mock.patch('sys.stdin', io.StringIO(status)), redirect_stdout(io.StringIO()) as out, \
+                mock.patch.object(chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
+            chezmoi_conflicts.main(['--skip-captured'])
+        self.assertEqual(out.getvalue().splitlines(), ['.bashrc'])
+
     def test_explain_flag_prints_nothing_without_conflicts(self):
         with mock.patch('sys.stdin', io.StringIO(' M .bashrc\n')), redirect_stdout(io.StringIO()) as out:
             self.assertEqual(chezmoi_conflicts.main(['--explain']), 0)

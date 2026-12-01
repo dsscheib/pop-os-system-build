@@ -537,6 +537,17 @@ main "$1"
         snapper_config.configure(root, self.root / 'defaults', templates=(str(template),))
         self.assertEqual(snapper_config.read_assignments(root.read_text())['NUMBER_LIMIT'], '42')
 
+    def test_snapper_check_reports_drift_without_writing(self):
+        root = self.root / 'root-config'
+        root.write_text('SUBVOLUME="/"\nNUMBER_LIMIT="42"\n')
+        defaults = self.root / 'defaults'
+        self.assertTrue(snapper_config.configure(root, defaults, dry_run=True))
+        self.assertEqual(root.read_text(), 'SUBVOLUME="/"\nNUMBER_LIMIT="42"\n')
+        self.assertFalse(defaults.exists())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if 'pop-setup' in p.name), [])
+        snapper_config.configure(root, defaults)
+        self.assertFalse(snapper_config.configure(root, defaults, dry_run=True))
+
     def test_snapper_rejects_incorrect_mounted_root(self):
         result = self.bash('findmnt() { if [[ $3 == FSTYPE ]]; then printf btrfs; else printf /@/nested; fi; }; verify_subvolumes',
                            script='preboot/setup_btrfs_snapper.sh')
@@ -1289,6 +1300,53 @@ main "$1"
                 argv = venv['ansible.builtin.command']['argv']
                 self.assertIn('--clear', argv)
                 self.assertEqual(argv[argv.index('--python') + 1], '/usr/bin/python3')
+
+    def test_plan_reports_device_group_membership_instead_of_failing(self):
+        tasks = {t['name']: t for t in yaml.safe_load((REPO / 'ansible/roles/system/tasks/main.yml').read_text())}
+        self.assertEqual(tasks['Ensure hardware device groups exist']['register'], 'system_device_groups')
+        self.assertEqual(tasks['Add workstation user to dialout and plugdev groups']['when'],
+                         'not (ansible_check_mode and system_device_groups is changed)')
+        report = tasks['Report device group membership that would be added in check mode']
+        self.assertEqual(report['when'], ['ansible_check_mode', 'system_device_groups is changed'])
+
+    def test_stm32_check_only_mode_reports_and_changes_nothing(self):
+        archive = self.root / 'SetupSTM32CubeMX-6.99.zip'
+        archive.write_bytes(b'not really an installer')
+        home = self.root / 'home'
+        (home / 'Downloads').mkdir(parents=True)
+        result = self.bash(
+            'st_preflight() { :; }\nmain "$1"\n', archive, script='install_stm32_cube_mx.sh',
+            env={'HOME': str(home), 'ST_CHECK_ONLY': '1',
+                 'ST_INSTALLER_SHA256': hashlib.sha256(archive.read_bytes()).hexdigest()})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'Would install STM32CubeMX from {archive}', result.stdout + result.stderr)
+        self.assertFalse((home / 'STMicroelectronics').exists())
+
+    def test_stm32_finds_installers_in_a_symlinked_downloads_folder(self):
+        # The secondary-drive setup makes ~/Downloads a symlink to /mnt/data/Downloads.
+        real = self.root / 'data-downloads'
+        real.mkdir()
+        (real / 'SetupSTM32CubeMX-6.99.zip').write_bytes(b'x')
+        home = self.root / 'home'
+        home.mkdir()
+        (home / 'Downloads').symlink_to(real)
+        result = self.bash('cd "$HOME"; find_archive "" "SetupSTM32CubeMX-*.zip"', script='common.sh',
+                           env={'HOME': str(home), 'ST_DOWNLOAD_DIR': str(self.root / 'none')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(real / 'SetupSTM32CubeMX-6.99.zip'))
+
+    def test_stm32_installs_from_a_verified_private_copy(self):
+        archive = self.root / 'SetupSTM32CubeMX-6.99.zip'
+        archive.write_bytes(b'verified bytes')
+        result = self.bash(
+            'start_workspace staging-test\n'
+            'VERIFIED_ARCHIVE_SHA256=$(sha256sum "$1" | cut -d" " -f1)\n'
+            'staged=$(stage_installer "$1")\n'
+            'printf swapped > "$1"\n'      # The original changes after verification...
+            'cat "$staged"\n'              # ...but the install reads the private copy.
+            '[[ $staged == "$WORK_DIR"/* ]]\n', archive, script='common.sh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'verified bytes')
 
 if __name__ == '__main__':
     unittest.main()

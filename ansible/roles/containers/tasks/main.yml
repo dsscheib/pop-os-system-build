@@ -82,11 +82,12 @@
       - fish
   register: containers_podman_fish_completion
   changed_when: false
-  when: not ansible_check_mode
+  # Read-only: run it in plan too, so the install below can report a real diff.
+  check_mode: false
 
 - name: Install Podman Fish completions
   ansible.builtin.copy:
     content: "{{ containers_podman_fish_completion.stdout }}\n"
     dest: "{{ workstation_home }}/.config/fish/completions/podman.fish"
     mode: "0644"
-  when: not ansible_check_mode
+  when: not ansible_check_mode or (workstation_home ~ '/.config/fish/completions') is directory

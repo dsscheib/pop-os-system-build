@@ -38,7 +38,7 @@
       environment:
         PATH: "{{ workstation_path }}"
       register: workstation_chezmoi_capture
-      changed_when: workstation_chezmoi_capture.stdout is search('^Captured', multiline=True)
+      changed_when: workstation_chezmoi_capture.stdout is search('^(Captured|Would capture)', multiline=True)
       check_mode: false
       when:
         - workstation_chezmoi_which.rc == 0
@@ -64,11 +64,11 @@
         - workstation_chezmoi_which.rc == 0
         - workstation_chezmoi_repo_stat.stat.exists
 
+    # In check mode the capture above only previewed, so leave out the files it
+    # would have captured: apply captures them before this check.
     - name: Find Chezmoi targets changed outside Chezmoi
       ansible.builtin.command:
-        argv:
-          - python3
-          - "{{ repo_root }}/scripts/chezmoi_conflicts.py"
+        argv: "{{ ['python3', repo_root ~ '/scripts/chezmoi_conflicts.py'] + (['--skip-captured'] if ansible_check_mode else []) }}"
         stdin: "{{ workstation_chezmoi_status.stdout }}"
       environment:
         PATH: "{{ workstation_path }}"

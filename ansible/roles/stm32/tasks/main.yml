@@ -75,10 +75,13 @@
       - "{{ item.stdout | trim }}"
   environment:
     ST_SKIP_UDEV: "1"
+    # In check mode the installer verifies the archive and says whether it would
+    # install, then stops before changing anything.
+    ST_CHECK_ONLY: "{{ '1' if ansible_check_mode else '0' }}"
   loop: "{{ stm32_archive_probes.results }}"
   register: stm32_install_results
   changed_when: "'(unchanged)' not in (stm32_install_results.stdout | default(''))"
+  check_mode: false
   when:
     - item.item.key in stm32_tools
     - (item.rc | default(1)) == 0
-    - not ansible_check_mode

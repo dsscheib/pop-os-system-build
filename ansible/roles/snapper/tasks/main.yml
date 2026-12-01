@@ -167,10 +167,16 @@
 
 - name: Apply Snapper root configuration settings
   ansible.builtin.command:
-    argv: "{{ ['python3', repo_root ~ '/scripts/configure_snapper.py'] + (['--initialize'] if not snapper_root_cfg_before.stat.exists else []) }}"
+    argv: >-
+      {{ ['python3', repo_root ~ '/scripts/configure_snapper.py']
+         + (['--initialize'] if not snapper_root_cfg_before.stat.exists else [])
+         + (['--check'] if ansible_check_mode else []) }}
   register: snapper_configure_cmd
-  changed_when: "'Snapper configuration updated.' in snapper_configure_cmd.stdout"
+  changed_when: snapper_configure_cmd.stdout is search('Snapper configuration (would be )?updated\\.')
+  # In check mode it runs with --check, which writes nothing, so plan reports drift.
+  check_mode: false
   become: true
+  when: not ansible_check_mode or snapper_root_cfg_before.stat.exists
 
 - name: Check Snapper config checksums after update
   ansible.builtin.stat:

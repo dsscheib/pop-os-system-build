@@ -91,6 +91,17 @@
     - dialout
     - plugdev
   become: true
+  register: system_device_groups
+
+# In check mode a missing group is only "would create", and the user module
+# would then fail on it, so plan reports the membership change instead.
+- name: Report device group membership that would be added in check mode
+  ansible.builtin.debug:
+    msg: "Would add {{ workstation_user }} to dialout and plugdev"
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - system_device_groups is changed
 
 - name: Add workstation user to dialout and plugdev groups
   ansible.builtin.user:
@@ -100,6 +111,7 @@
       - plugdev
     append: true
   become: true
+  when: not (ansible_check_mode and system_device_groups is changed)
 
 - name: Ensure systemd journald drop-in directory exists
   ansible.builtin.file:

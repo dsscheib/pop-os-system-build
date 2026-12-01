@@ -58,10 +58,18 @@ def check_chezmoi_apply():
         return [Problem("Couldn't check whether your dotfiles are applied (chezmoi status failed)",
                         'chezmoi status, and fix the error it shows')]
     stuck = chezmoi_conflicts.prompting(chezmoi_conflicts.conflicts(status))
+    # AI memories and Mise lockfiles are copied into the dotfiles by update and apply;
+    # forcing them would throw away this machine's changes.
+    captured = [path for path in stuck if chezmoi_conflicts.captured(path)]
     problems = [Problem(f'~/{path} was changed outside Chezmoi, so applying your dotfiles would stop on it',
                         f'chezmoi diff ~/{path}, then chezmoi apply --force ~/{path} (use your dotfiles) '
                         f'or chezmoi re-add ~/{path} (keep the local change)')
-                for path in stuck]
+                for path in stuck if path not in captured]
+    if captured:
+        problems.append(Problem(f'{plural(len(captured), "AI memory or Mise lock file")} changed on this machine, '
+                                f'not saved to your dotfiles yet:{bullets(["~/" + p for p in captured])}',
+                                'update --only dotfiles (it saves them, then offers to commit and push)',
+                                blocking=False))
     # Second column set, first clear: the dotfiles changed and this computer didn't. Scripts (R) always show.
     waiting = [line[3:] for line in status.splitlines()
                if len(line) > 3 and line[0] == ' ' and line[1] not in ' R']

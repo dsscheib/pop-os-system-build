@@ -32,6 +32,20 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(problems[1].blocking)
         self.assertEqual('1 dotfile change not applied yet:\n      - ~/.config/new', problems[1].summary)
 
+    def test_captured_files_are_a_tip_pointing_at_update_not_a_force(self):
+        status = 'MM .claude/projects/-home-me-repo/memory/MEMORY.md\nMM .bashrc\n'
+        with self.run_returning(0, status), \
+                mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
+                mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
+            problems = doctor.check_chezmoi_apply()
+        fix, tip = problems
+        self.assertTrue(fix.blocking)
+        self.assertIn('~/.bashrc', fix.summary)
+        self.assertFalse(tip.blocking)
+        self.assertIn('MEMORY.md', tip.summary)
+        self.assertIn('update --only dotfiles', tip.fix)
+        self.assertNotIn('--force', tip.fix)
+
     def test_a_failed_chezmoi_status_is_not_reported_as_applied(self):
         with mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
                 self.run_returning(1, ''):

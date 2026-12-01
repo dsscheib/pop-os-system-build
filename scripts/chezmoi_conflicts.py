@@ -10,13 +10,18 @@ Targets built by a modify_ script are the exception: chezmoi reruns the script
 on the file as it is now, without asking, so they are left out.
 
 With --explain, print a message instead that shows what changed in each file
-(from `chezmoi diff`) and the two commands that settle it.
+(from `chezmoi diff`) and the two commands that settle it. With --skip-captured,
+leave out files that chezmoi_capture.py copies into the dotfiles before apply
+runs (AI memories, Mise lockfiles): check mode reports what apply would do, and
+apply captures those first.
 """
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # A diff line that names or contains a credential is masked: the message lands in
 # terminal scrollback, and a local edit can add a token to any dotfile.
@@ -53,6 +58,12 @@ DIFF_LINES = 40
 # Lines of `chezmoi diff` that describe the file rather than show its contents.
 DIFF_HEADERS = ('diff --git', 'index ', '--- ', '+++ ', 'old mode', 'new mode', 'new file mode',
                 'deleted file mode', 'similarity', 'rename ')
+
+
+def captured(path):
+    """Whether chezmoi_capture.py copies ~/`path` into the dotfiles before apply."""
+    import chezmoi_capture
+    return any(chezmoi_capture.in_root(path, pattern) for _, pattern in chezmoi_capture.AREAS)
 
 
 def chezmoi_diff(path):
@@ -117,10 +128,12 @@ def explain(paths, diff=None, lookup=None):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if args not in ([], ['--explain']):
-        raise SystemExit('Usage: chezmoi status | chezmoi_conflicts.py [--explain]')
+    if any(a not in ('--explain', '--skip-captured') for a in args):
+        raise SystemExit('Usage: chezmoi status | chezmoi_conflicts.py [--explain] [--skip-captured]')
     paths = prompting(conflicts(sys.stdin.read()))
-    if args:
+    if '--skip-captured' in args:
+        paths = [path for path in paths if not captured(path)]
+    if '--explain' in args:
         if paths:
             print(explain(paths))
         return 0
