@@ -148,6 +148,16 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(committed, ['dot_claude/private_projects/-home-me-repo/memory/note.md'])
         self.assertIn('session.jsonl', out.split('left for you')[-1])
 
+    def test_scripts_templates_and_encrypted_files_are_never_treated_as_captures(self):
+        mem = 'dot_claude/private_projects/-home-me-repo/memory'
+        is_committable = sync_status.chezmoi_capture.is_committable
+        self.assertTrue(is_committable(f'{mem}/note.md'))
+        self.assertTrue(is_committable('dot_config/mise/private_mise.lock'))
+        for path in ('dot_config/mise/config.toml.age', 'dot_config/mise/encrypted_config.toml',
+                     'dot_config/mise/config.toml.tmpl', f'{mem}/run_onchange_note.sh', f'{mem}/modify_note.md'):
+            with self.subTest(path=path):
+                self.assertFalse(is_committable(path))
+
     def test_source_names_map_to_their_targets(self):
         cases = {'dot_claude/private_projects/-home-me-repo/memory/MEMORY.md': '.claude/projects/-home-me-repo/memory/MEMORY.md',
                  'dot_config/mise/private_mise.lock': '.config/mise/mise.lock',

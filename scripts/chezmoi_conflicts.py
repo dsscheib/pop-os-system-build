@@ -91,9 +91,16 @@ def chezmoi_diff(path):
 
 
 def world_readable(path):
-    """Whether ~/`path` on disk is readable by every account (so printing it reveals nothing new)."""
+    """Whether ~/`path` on disk is readable by every account (so printing it reveals nothing new).
+
+    The file must be readable by others, and every folder above it searchable by
+    others: a 0644 file in a 0700 folder is private too.
+    """
+    target = Path(os.environ['HOME']) / path
     try:
-        return bool(os.stat(Path(os.environ['HOME']) / path).st_mode & 0o004)
+        if not os.stat(target).st_mode & 0o004:
+            return False
+        return all(os.stat(folder).st_mode & 0o001 for folder in target.parents)
     except OSError:
         return False
 

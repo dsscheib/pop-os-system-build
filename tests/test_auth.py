@@ -26,9 +26,22 @@ class AuthScriptTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def isolated_env(self, **extra):
+        """The test process's environment, cut off from this desktop session.
+
+        Without a session bus, a real `systemctl --user` can't reach (and so can't
+        stop or disable) the machine's own units, and state stays in the test folder.
+        """
+        environment = dict(os.environ, HOME=str(self.root), TMPDIR=str(self.root),
+                           XDG_STATE_HOME=str(self.root / 'state'), XDG_CONFIG_HOME=str(self.root / '.config'),
+                           XDG_RUNTIME_DIR=str(self.root / 'no-runtime-dir'))
+        environment.pop('DBUS_SESSION_BUS_ADDRESS', None)
+        environment.update(extra)
+        return environment
+
     def bash(self, code, *arguments, env=None, stdin=subprocess.DEVNULL):
         # No terminal by default, so results don't depend on how the tests are run.
-        environment = dict(os.environ, HOME=str(self.root), TMPDIR=str(self.root))
+        environment = self.isolated_env()
         if env:
             environment.update(env)
         return subprocess.run(
@@ -250,9 +263,16 @@ class AuthScriptTests(unittest.TestCase):
 
     def run_remote_setup(self, tty=True, **env):
         bin_dir = self.fake_rclone()
-        full_env = dict(os.environ, HOME=str(self.root), PATH=f'{bin_dir}:/usr/bin:/bin',
-                        RCLONE_CONFIG=str(self.root / 'rclone.conf'), RCLONE_LOG=str(self.root / 'rclone.log'),
-                        GDRIVE_CLIENT_ID='cid-123', GDRIVE_CLIENT_SECRET='super%secret$value', **env)
+        # A stand-in systemctl: the sync units are reported stopped, and nothing real is touched.
+        (bin_dir / 'systemctl').write_text('#!/usr/bin/env bash\n'
+                                           'printf "%s\\n" "$*" >> "$HOME/systemctl.log"\n'
+                                           '[[ $2 == show ]] && printf "LoadState=loaded\\nActiveState=inactive\\n"\n'
+                                           'exit 0\n')
+        (bin_dir / 'systemctl').chmod(0o755)
+        full_env = self.isolated_env(PATH=f'{bin_dir}:/usr/bin:/bin',
+                                     RCLONE_CONFIG=str(self.root / 'rclone.conf'),
+                                     RCLONE_LOG=str(self.root / 'rclone.log'),
+                                     GDRIVE_CLIENT_ID='cid-123', GDRIVE_CLIENT_SECRET='super%secret$value', **env)
         command = ['bash', '-euo', 'pipefail', '-c',
                    f'source {shlex.quote(str(AUTH_SH))}\nswitch_or_create_gdrive_remote']
         if not tty:
@@ -281,6 +301,13 @@ class AuthScriptTests(unittest.TestCase):
     def rclone_log(self):
         log = self.root / 'rclone.log'
         return log.read_text() if log.exists() else ''
+
+    def test_auth_tests_never_reach_this_desktop_session(self):
+        # Guards the tests themselves: a real systemctl --user must not reach the user's units.
+        res = self.bash('systemctl --user is-active default.target', env={'PATH': '/usr/bin:/bin'})
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn('DBUS_SESSION_BUS_ADDRESS', self.isolated_env())
+        self.assertTrue(self.isolated_env()['XDG_STATE_HOME'].startswith(str(self.root)))
 
     def test_gdrive_remote_setup_keeps_client_secret_out_of_rclone_argv(self):
         rc, output = self.run_remote_setup()
@@ -375,7 +402,12 @@ class AuthScriptTests(unittest.TestCase):
             '  if [[ -n ${UNIT_LINE:-} ]]; then printf "%s\\n" "$UNIT_LINE"; fi\n'
             '  exit 0\n'
             'fi\n'
-            '[[ $2 == is-active ]] && exit "${IS_ACTIVE_RC:-3}"\n'
+            'if [[ $2 == show ]]; then\n'
+            '  [[ -z ${SHOW_FAILS:-} ]] || exit 1\n'
+            '  printf "LoadState=loaded\\nActiveState=%s\\nNeedDaemonReload=%s\\nEnvironment=%s\\n" '
+            '"${ACTIVE_STATE:-inactive}" "${NEED_RELOAD:-no}" "${UNIT_ENV:-}"\n'
+            '  exit 0\n'
+            'fi\n'
             '[[ $2 == cat ]] && { printf "%s\\n" "$UNIT_TEXT"; exit 0; }\n'
             'exit "${ENABLE_RC:-0}"\n'
         )
@@ -431,13 +463,30 @@ class AuthScriptTests(unittest.TestCase):
         self.assertIn('--user stop rclone-gdrive-bisync.service', (self.root / 'systemctl.log').read_text())
 
     def test_auth_gdrive_never_resyncs_while_a_sync_still_runs(self):
-        for still in ('0', '1'):  # Running, or systemctl couldn't say: neither counts as stopped.
-            with self.subTest(is_active_rc=still):
-                env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1', IS_ACTIVE_RC=still)
+        for state in ({'ACTIVE_STATE': 'active'}, {'ACTIVE_STATE': 'deactivating'}, {'SHOW_FAILS': '1'}):
+            with self.subTest(state=state):  # Running, stopping, or unknown: none counts as stopped.
+                env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1', **state)
                 res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
                 self.assertEqual(res.returncode, 1)
-                self.assertIn("Couldn't confirm the Google Drive sync stopped", res.stderr)
+                # Refused at the stop, or earlier if systemctl can't even report the settings.
+                self.assertTrue("Couldn't confirm the Google Drive sync stopped" in res.stderr
+                                or "couldn't read rclone-gdrive-bisync.service's settings" in res.stderr, res.stderr)
+                self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
         self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
+
+    def test_auth_gdrive_reads_every_form_of_the_service_settings(self):
+        other = self.root / 'other.conf'
+        base = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1')
+        cases = {
+            'config=': (dict(UNIT_TEXT=base['UNIT_TEXT'] + f' --config={other}'), f'the timer uses {other}'),
+            'environment': (dict(UNIT_ENV='RCLONE_CONFIG=/elsewhere'), 'sets rclone options in its environment'),
+            'not reloaded': (dict(NEED_RELOAD='yes'), 'systemctl --user daemon-reload'),
+        }
+        for name, (extra, expected) in cases.items():
+            with self.subTest(name):
+                res = self.bash('auth_gdrive', env=dict(base, **extra), stdin=subprocess.DEVNULL)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(expected, res.stderr)
 
     def test_auth_gdrive_refuses_a_different_rclone_config_than_the_timer_uses(self):
         other = self.root / 'other-rclone.conf'

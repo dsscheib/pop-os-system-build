@@ -115,7 +115,10 @@ def _resolve_check_mode_changed(dest, old_head, ref):
         if not remote_head:
             fallback_line = _git(dest, 'ls-remote', 'origin', ref).stdout.strip()
             remote_head = fallback_line.split()[0] if fallback_line else ''
-        return bool(remote_head and remote_head != old_head)
+        if not remote_head:
+            # Same answer as apply: a ref origin no longer has is an error, not "unchanged".
+            raise RuntimeError(f'nvim_config_ref {ref!r} is not a branch, tag or commit of {dest}\'s origin')
+        return remote_head != old_head
 
     upstream = _git(dest, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}', check=False)
     upstream_name = upstream.stdout.strip() if upstream.returncode == 0 else ''

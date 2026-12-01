@@ -29,6 +29,25 @@ def read_ranges(path):
     return ranges
 
 
+def covered(ranges):
+    """How many distinct IDs a set of (start, count) ranges covers."""
+    total, end = 0, -1
+    for start, count in sorted(ranges):
+        stop = start + count - 1
+        if stop > end:
+            total += stop - max(start, end + 1) + 1
+            end = stop
+    return total
+
+
+def has_container_storage(home=None):
+    """Whether rootless Podman is installed and already holds containers or images."""
+    import shutil
+    from pathlib import Path
+    home = Path(home or Path.home())
+    return bool(shutil.which('podman')) and (home / '.local/share/containers/storage').is_dir()
+
+
 def owners(user):
     """Names an entry for `user` can use: the user name, or its numeric UID."""
     import pwd
@@ -38,19 +57,20 @@ def owners(user):
         return {user}
 
 
-def check(user, files, names=None):
+def check(user, files, names=None, storage=None):
     names = owners(user) if names is None else names
+    storage = has_container_storage() if storage is None else storage
     problems, overlapping = [], []
     highest = FIRST
     for path in files:
         ranges = read_ranges(path)
         highest = max([highest] + [start + count for _, start, count in ranges])
-        # The same range listed twice (by name and by UID, say) counts once.
-        mine = list(dict.fromkeys((start, count) for owner, start, count in ranges if owner in names))
+        mine = [(start, count) for owner, start, count in ranges if owner in names]
         if not mine:
             problems.append(f'{user} has no range in {path}')
             continue
-        if sum(count for _, count in mine) < NEEDED:
+        # Overlapping or repeated entries for the same account count once.
+        if covered(mine) < NEEDED:
             problems.append(f'{user} has fewer than {NEEDED} IDs in {path}')
         for start, count in mine:
             for owner, other_start, other_count in ranges:
@@ -65,11 +85,11 @@ def check(user, files, names=None):
         flag = '--del-subuids' if path.endswith('subuid') else '--del-subgids'
         removals.append(f'{flag} {start}-{start + count - 1}')
     command = ' '.join(['sudo usermod', *removals, f'--add-subuids {first}-{last} --add-subgids {first}-{last}', user])
-    if removals:
-        # Moving an existing range changes who owns your container files' IDs.
-        command = ('podman stop --all && ' + command + ' && podman system migrate'
-                   ' (this moves your containers to new IDs: back up container data first; images may need'
-                   ' pulling again)')
+    if removals and storage:
+        # Stored container files keep the old IDs, so the existing storage has to go.
+        command = ('podman system reset (back up any container data first: this deletes your containers, images'
+                   ' and volumes, whose files are owned by the old IDs), then ' + command
+                   + ', then pull your images again')
     return {'ok': not problems, 'problems': problems, 'command': command}
 
 

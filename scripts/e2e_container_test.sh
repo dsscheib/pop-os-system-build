@@ -205,8 +205,10 @@ echo "Flatpak container probe exit code: $flatpak_rc"
 # A container has no D-Bus, so installing apps fails with "Could not connect". That is
 # the only acceptable failure: the Flathub remote must still have been configured.
 if (( flatpak_rc != 0 )); then
-  if ! grep -q 'Failed to install .*: Could not connect' <<<"$flatpak_out" \
-      || grep -A2 'Configure user Flathub remote' <<<"$flatpak_out" | grep -q 'fatal:'; then
+  # Observed in ubuntu:24.04: ansible-playbook exits 2 and flatpak reports the missing bus socket.
+  if (( flatpak_rc != 2 )) \
+      || ! grep -q 'Failed to install .*: Could not connect: No such file or directory' <<<"$flatpak_out" \
+      || ! flatpak remote-list --user --columns=name | grep -qx flathub; then
     echo "Flatpak role failed for a reason other than the container's missing D-Bus." >&2
     exit 1
   fi

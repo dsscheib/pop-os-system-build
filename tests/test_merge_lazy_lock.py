@@ -192,6 +192,10 @@ class MergeLazyLockTests(unittest.TestCase):
         _git(work, 'push', 'origin', '--delete', 'v6')
         with self.assertRaises(RuntimeError):
             mll.sync_repo(str(remote), str(dest), ref='v6')
+        # plan gives the same answer instead of reporting "unchanged".
+        mll.sync_repo(str(remote), str(dest), ref=back['head'])  # Pinned and detached at a commit.
+        with self.assertRaises(RuntimeError):
+            mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)
 
     def test_check_mode_handles_commit_sha_annotated_tag_and_non_default_branch(self):
         remote = self.root / 'remote.git'

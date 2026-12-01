@@ -110,19 +110,24 @@ verify_disk_is_secondary() {
   [[ $(lsblk -dnro TYPE "$disk" 2>/dev/null || true) == "disk" ]] || die "Target must be a whole disk block device: $disk"
 
   local -a sources
+  local fstype
   for mp in / /boot /boot/efi /recovery /home /.snapshots /swap; do
     src=$(findmnt -n -o SOURCE --mountpoint "$mp" 2>/dev/null || true)
+    # Other mount points may simply not exist, but the root must be identifiable.
+    [[ -n "$src" || $mp != / ]] || die "Can't tell which disk backs /, so refusing to risk formatting it."
     [[ -n "$src" ]] || continue
     src=${src%%\[*}
     if [[ $src != /dev/* ]]; then
-      # Fine for an automount like /boot/efi ("systemd-1"), but the root must be identifiable.
+      # Fine for an automount like /boot/efi ("systemd-1"), but not for the root.
       [[ $mp != / ]] || die "Can't tell which disk backs / ($src), so refusing to risk formatting it."
       continue
     fi
+    fstype=$(findmnt -n -o FSTYPE --mountpoint "$mp" 2>/dev/null) \
+      || die "Can't tell what filesystem is mounted at $mp, so refusing to risk formatting it."
     sources=("$src")
     # findmnt names one device of a multi-device Btrfs filesystem; check them all, and
     # refuse if they can't be listed.
-    if [[ $(findmnt -n -o FSTYPE --mountpoint "$mp" 2>/dev/null || true) == btrfs ]]; then
+    if [[ $fstype == btrfs ]]; then
       local members
       members=$(btrfs filesystem show "$mp" 2>/dev/null | awk '$1 == "devid" { print $NF }') \
         || die "Can't list the devices of the Btrfs filesystem at $mp, so refusing to risk formatting."

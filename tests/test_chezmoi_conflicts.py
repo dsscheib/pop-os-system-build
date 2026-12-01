@@ -1,6 +1,7 @@
 """Unit tests for scripts/chezmoi_conflicts.py."""
 import importlib
 import io
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -132,9 +133,15 @@ index 1947862..e5fd5b8 100664
                                                     lookup=lambda p: 'dot_apikey')
                 self.assertNotIn('opaque-unlabelled-value', message)
                 self.assertIn('A private file', message)
-                secret.chmod(0o644)  # World-readable: showing it reveals nothing new.
-                self.assertIn('opaque-unlabelled-value', chezmoi_conflicts.explain(
+                secret.chmod(0o644)
+                Path(home).chmod(0o700)  # Readable file in a private folder: still private.
+                self.assertNotIn('opaque-unlabelled-value', chezmoi_conflicts.explain(
                     ['.apikey'], diff=lambda p: '+opaque-unlabelled-value\n', lookup=lambda p: 'dot_apikey'))
+                Path(home).chmod(0o755)  # Readable all the way down: showing it reveals nothing new.
+                readable_all_the_way = all(os.stat(f).st_mode & 0o001 for f in Path(home).parents)
+                shown = 'opaque-unlabelled-value' in chezmoi_conflicts.explain(
+                    ['.apikey'], diff=lambda p: '+opaque-unlabelled-value\n', lookup=lambda p: 'dot_apikey')
+                self.assertEqual(shown, readable_all_the_way)
 
     def test_explain_reports_permission_only_and_long_changes(self):
         mode_only = 'diff --git a/x b/x\nold mode 040755\nnew mode 040775\n'

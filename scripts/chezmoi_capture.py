@@ -116,8 +116,28 @@ def source_to_target(path):
     return str(Path(*parts))
 
 
+# Attributes capture never produces (it only `chezmoi add`s plain files and folders):
+# a source with any of these is a script, template or encrypted file, not a capture.
+NOT_CAPTURED = ('after_', 'before_', 'create_', 'encrypted_', 'external_', 'modify_', 'once_', 'onchange_',
+                'remove_', 'run_', 'symlink_')
+
+
 def is_committable(source_path):
     """Whether `update` may commit this changed source path: a captured file or the Mise config."""
+    for part in Path(source_path).parts:
+        rest = part
+        while True:
+            # Walk the leading attributes; stop at the first one that isn't an attribute.
+            for prefix in SOURCE_PREFIXES:
+                if rest.startswith(prefix):
+                    if prefix in NOT_CAPTURED:
+                        return False
+                    rest = rest[len(prefix):]
+                    break
+            else:
+                break
+        if part.endswith(('.tmpl', '.age')):
+            return False
     target = source_to_target(source_path)
     return target in MISE_TARGETS or any(in_root(target, pattern) for _, pattern in AREAS)
 

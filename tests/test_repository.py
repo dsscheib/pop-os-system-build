@@ -771,7 +771,8 @@ printf '[%s]' "$part"
         self.assertEqual(result.stdout, f'[{device}]')
 
     def test_secondary_btrfs_refuses_an_unlistable_btrfs_root_or_unknown_root(self):
-        for btrfs_body, source in (('return 1', '/dev/nvme0n1p2'), ('return 0', '/dev/nvme0n1p2'), ('return 0', 'overlay')):
+        for btrfs_body, source in (('return 1', '/dev/nvme0n1p2'), ('return 0', '/dev/nvme0n1p2'), ('return 0', 'overlay'),
+                                   ('return 0', '')):  # '' = findmnt couldn't report the root at all.
             with self.subTest(btrfs=btrfs_body, source=source):
                 result = self.bash('''
 lsblk() {
@@ -780,7 +781,7 @@ lsblk() {
 }
 findmnt() {
   [[ "${@: -1}" == / ]] || return 1
-  if [[ "$*" == *FSTYPE* ]]; then echo btrfs; else echo "$ROOT_SOURCE"; fi
+  if [[ "$*" == *FSTYPE* ]]; then echo btrfs; else [[ -n $ROOT_SOURCE ]] || return 1; echo "$ROOT_SOURCE"; fi
 }
 btrfs() { BTRFS_BODY; }
 verify_disk_is_secondary /dev/nvme1n1
@@ -1376,7 +1377,7 @@ main "$1"
                         names.index('Read installed packages'))
         # Removed only once replaced: until then it may be the app's only source.
         cleanup = next(t for t in play['pre_tasks'] if t['name'].startswith('Remove legacy APT sources'))
-        self.assertEqual(cleanup['when'], 'item.stat.exists')
+        self.assertIn('item.stat.exists', cleanup['when'])
         dpkg = next(t for t in play['pre_tasks'] if t['name'] == 'Read installed packages')
         self.assertEqual(dpkg['ansible.builtin.command']['argv'][0], 'dpkg-query')
 

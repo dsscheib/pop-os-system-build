@@ -55,7 +55,14 @@
       loop: "{{ playbook_legacy_apt_replacements.results }}"
       loop_control:
         label: "{{ item.item.legacy }}"
-      when: item.stat.exists
+      when:
+        # Only for a role in this run (`mise run role completions` touches no sources)...
+        - "'all' in ansible_run_tags or (item.item.tags | intersect(ansible_run_tags)) | length > 0"
+        - (item.item.tags | intersect(ansible_skip_tags)) | length == 0
+        # ...and only when the replacement is a real, enabled source.
+        - item.stat.exists
+        - lookup('ansible.builtin.file', item.item.replacement) is search('(?m)^URIs:\\s*\\S')
+        - not (lookup('ansible.builtin.file', item.item.replacement) is search('(?mi)^Enabled:\\s*no'))
       become: true
       tags:
         - always
