@@ -405,6 +405,9 @@
         dest: "{{ workstation_home }}/.local/share/tmux/plugins/tpm"
         version: "{{ tpm_commit }}"
         force: false
+        # TPM's only submodule, lib/tmux-test, is its own test harness. Cloning it
+        # is one more GitHub fetch that can fail the install (#64).
+        recursive: false
 
     - name: Check declared tmux plugins missing from plugin directory
       ansible.builtin.command:
