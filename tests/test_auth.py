@@ -401,6 +401,7 @@ class AuthScriptTests(unittest.TestCase):
             '  listremotes) printf "gdrive:\\n" ;;\n'
             '  config) printf \'{"gdrive":{"client_id":"cid.apps.googleusercontent.com","client_secret":"sec","token":"{}"}}\' ;;\n'
             '  bisync) prev=""; for a in "$@"; do [[ $prev == --filters-file ]] && md5sum < "$a" | cut -d" " -f1 > "$a.md5"; prev=$a; done ;;\n'
+            '  backend) printf \'[{"parents":["%s"]}]\' "${DRIVE_ROOT:-ROOT-A}" ;;\n'
             'esac\n'
         )
         (bin_dir / 'rclone').chmod(0o755)
@@ -416,8 +417,8 @@ class AuthScriptTests(unittest.TestCase):
             'fi\n'
             'if [[ $2 == show ]]; then\n'
             '  [[ -z ${SHOW_FAILS:-} ]] || exit 1\n'
-            '  printf "Environment=%s\\nEnvironmentFiles=%s\\nLoadState=loaded\\nActiveState=%s\\nNeedDaemonReload=%s\\n" '
-            '"${UNIT_ENV:-}" "${UNIT_ENV_FILES:-}" "${ACTIVE_STATE:-inactive}" "${NEED_RELOAD:-no}"\n'
+            '  printf "Environment=%s\\nEnvironmentFiles=%s\\nUnsetEnvironment=%s\\nLoadState=loaded\\nActiveState=%s\\nNeedDaemonReload=%s\\n" '
+            '"${UNIT_ENV:-}" "${UNIT_ENV_FILES:-}" "${UNIT_UNSET:-}" "${ACTIVE_STATE:-inactive}" "${NEED_RELOAD:-no}"\n'
             '  exit 0\n'
             'fi\n'
             '[[ $2 == cat ]] && { printf "%s\\n" "$UNIT_TEXT"; exit 0; }\n'
@@ -504,6 +505,7 @@ class AuthScriptTests(unittest.TestCase):
             'unit config home': (dict(UNIT_ENV='XDG_CONFIG_HOME=/srv/other-config'),
                                  'sets rclone options in its environment'),
             'unit home': (dict(UNIT_ENV='HOME=/srv/other-home'), 'sets rclone options in its environment'),
+            'unit unsets': (dict(UNIT_UNSET='XDG_CONFIG_HOME'), 'sets rclone options in its environment'),
             'manager config home': (dict(MANAGER_ENV='XDG_CONFIG_HOME=/srv/other-config\n'),
                                     'the timer uses /srv/other-config/rclone/rclone.conf'),
         }
@@ -519,12 +521,32 @@ class AuthScriptTests(unittest.TestCase):
         res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
         self.assertEqual(res.returncode, 0, res.stderr)
         resync = next(line for line in (self.root / 'rclone.log').read_text().splitlines() if '--resync' in line)
-        snapshot = self.root / 'state/pop-workstation/approved-gdrive-filters'
-        self.assertIn(f'--filters-file {snapshot}', resync)
+        snapshot_dir = self.root / 'state/pop-workstation'
+        self.assertRegex(resync, rf'--filters-file {snapshot_dir}/approved-filters\.\w+/filters ')
         # The checksum bisync records sits next to the real file, so the timer can carry on.
         self.assertEqual((filters.parent / (filters.name + '.md5')).read_text().strip(),
                          hashlib.md5(filters.read_bytes()).hexdigest())
-        self.assertFalse(snapshot.exists())
+        self.assertEqual(list(snapshot_dir.glob('approved-filters.*')), [])
+
+    def test_auth_gdrive_baseline_follows_the_drive_account(self):
+        env = self.gdrive_env()  # The baseline was made for account ROOT-A.
+        res = self.bash('auth_gdrive', env=dict(env, DRIVE_ROOT='ROOT-B'), stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)  # Another account: a new resync must be confirmed.
+        self.assertIn('needs a full two-way sync', res.stderr)
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_auth_gdrive_runs_one_setup_at_a_time(self):
+        env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1')
+        lock = self.root / 'state/pop-workstation/gdrive-auth.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(['flock', str(lock), 'sleep', '5'])
+        self.addCleanup(holder.kill)
+        import time
+        time.sleep(0.3)
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('Another Google Drive setup is already running', res.stderr)
 
     def test_auth_gdrive_never_resyncs_without_the_filters_it_showed(self):
         filters = self.root / '.config/rclone/gdrive-filters.txt'

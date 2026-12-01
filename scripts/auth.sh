@@ -172,6 +172,25 @@ gdrive_filters_file() {
   realpath -- "$candidate"
 }
 
+# The Drive account's root folder ID (the shared parent of its top-level files), which
+# identifies the account itself; "unknown" when it can't be read (an empty Drive, say).
+# Read once per run.
+GDRIVE_ROOT_ID=""
+gdrive_root_id() {
+  if [[ -z $GDRIVE_ROOT_ID ]]; then
+    GDRIVE_ROOT_ID=$(rclone backend query "$GDRIVE_REMOTE:" "'root' in parents and trashed = false" 2>/dev/null \
+      | python3 -I -c '
+import json, sys
+try:
+    parents = {p for item in json.load(sys.stdin) for p in item.get("parents", [])}
+except ValueError:
+    parents = set()
+print(parents.pop() if len(parents) == 1 else "unknown")' 2>/dev/null) || GDRIVE_ROOT_ID=unknown
+    GDRIVE_ROOT_ID=${GDRIVE_ROOT_ID:-unknown}
+  fi
+  printf '%s\n' "$GDRIVE_ROOT_ID"
+}
+
 gdrive_baseline_id() {
   local filters digest=none conf local_dir="${GDRIVE_LOCAL_DIR:-$HOME/GoogleDrive}"
   filters=$(gdrive_filters_file) || return
@@ -181,8 +200,8 @@ gdrive_baseline_id() {
   # Bound to the config file and OAuth client too: another config with the same
   # remote name (or another client) gets a new baseline, never this one.
   conf=$(rclone_config_path) || return
-  printf '%s %s filters=%s config=%s client=%s\n' "$GDRIVE_REMOTE:${GDRIVE_REMOTE_PATH:-}" "$local_dir" "$digest" \
-    "$(realpath -m -- "$conf")" "${GDRIVE_CLIENT_ID:-}"
+  printf '%s %s filters=%s config=%s client=%s root=%s\n' "$GDRIVE_REMOTE:${GDRIVE_REMOTE_PATH:-}" "$local_dir" \
+    "$digest" "$(realpath -m -- "$conf")" "${GDRIVE_CLIENT_ID:-}" "$(gdrive_root_id)"
 }
 
 gdrive_bisync_args() {
@@ -267,13 +286,13 @@ gdrive_timer_mismatches() {
   }
   # The unit file must be what systemd has loaded, and nothing in the unit may
   # change rclone's settings from the environment (that can't be checked here).
-  props=$(systemctl --user show -p NeedDaemonReload,Environment,EnvironmentFiles rclone-gdrive-bisync.service 2>/dev/null) || {
+  props=$(systemctl --user show -p NeedDaemonReload,Environment,EnvironmentFiles,UnsetEnvironment rclone-gdrive-bisync.service 2>/dev/null) || {
     printf "couldn't read rclone-gdrive-bisync.service's settings\n"
     return 0
   }
   [[ $props != *NeedDaemonReload=yes* ]] || printf 'the sync service changed on disk; run: systemctl --user daemon-reload\n'
   if [[ $props == *RCLONE_* || $props == *XDG_CONFIG_HOME=* || $props =~ (^|[[:space:]=])HOME= ]] \
-      || grep -Eq '^EnvironmentFiles=.+' <<<"$props"; then
+      || grep -Eq '^(EnvironmentFiles|UnsetEnvironment)=.+' <<<"$props"; then
     printf 'the sync service sets rclone options in its environment, which this check cannot follow\n'
   fi
   # The service's default rclone config comes from the systemd user manager's
@@ -495,7 +514,7 @@ auth_gdrive() {
   fi
 
   local local_dir="${GDRIVE_LOCAL_DIR:-$HOME/GoogleDrive}"
-  local marker state baseline filters answer unit_files timer_unit="" mismatches
+  local marker state baseline filters answer unit_files timer_unit="" mismatches lock_fd
   marker=$(gdrive_marker_path)
   state=${marker%/*}
 
@@ -516,7 +535,12 @@ auth_gdrive() {
   switch_or_create_gdrive_remote || return
   baseline=$(gdrive_baseline_id) || return
 
-  if [[ ! -f $marker || $(<"$marker") != "$baseline" ]]; then
+  # Serialize: two auth runs must never share the approved-filters snapshot or race a resync.
+  mkdir -p "$state" || return
+  exec {lock_fd}>"$state/gdrive-auth.lock" || return
+  flock -n "$lock_fd" || { log_error "Another Google Drive setup is already running; let it finish first."; return 1; }
+  # A baseline whose Drive account can't be identified is never reused.
+  if [[ ! -f $marker || $(<"$marker") != "$baseline" || $baseline == *" root=unknown"* ]]; then
     # Ask before touching the sync: refusing or declining changes nothing.
     if [[ ! -t 0 || ! -t 1 ]] && [[ ${GDRIVE_RESYNC_CONFIRMED:-} != 1 ]]; then
       log_warn "Google Drive needs a full two-way sync (rclone bisync --resync) first, which can change files on this computer and in Drive. Run 'mise run auth -- --step gdrive' in a terminal to review and confirm it."
@@ -550,26 +574,37 @@ auth_gdrive() {
     # approval can't widen what this two-way sync touches. bisync records the filters'
     # MD5 in <filters-file>.md5; copying that next to the real file afterwards lets the
     # timer (which uses the real file) carry on, and still stop if the real file differs.
-    local i approved="" approved_digest
+    local i approved="" approved_dir="" approved_digest real_filters=""
     for i in "${!args[@]}"; do
       if [[ ${args[i]} == --filters-file ]]; then
-        mkdir -p "$state" || return
-        approved="$state/approved-gdrive-filters"
-        cp -- "${args[i + 1]}" "$approved" || return
-        approved_digest=$(sha256sum -- "$approved" | cut -d' ' -f1) || return
+        real_filters=${args[i + 1]}
+        approved_dir=$(mktemp -d "$state/approved-filters.XXXXXX") || return
+        approved="$approved_dir/filters"
+        cp -- "$real_filters" "$approved" || { rm -rf -- "$approved_dir"; return 1; }
+        approved_digest=$(sha256sum -- "$approved" | cut -d' ' -f1) || { rm -rf -- "$approved_dir"; return 1; }
         if [[ $baseline != *" filters=$approved_digest "* ]]; then
-          rm -f -- "$approved"
+          rm -rf -- "$approved_dir"
           log_error "The Google Drive filters changed before the sync started, so nothing was synced; the sync timer is left stopped until you run this again."
           return 1
         fi
         args[i + 1]=$approved
       fi
     done
+    # Approved with filters but none to pass (the file vanished meanwhile): never sync unfiltered.
+    if [[ $baseline != *" filters=none "* && -z $approved ]]; then
+      log_error "The approved Google Drive filters are missing, so nothing was synced; the sync timer is left stopped until you run this again."
+      return 1
+    fi
     log_info "Running initial rclone bisync --resync..."
-    rclone "${args[@]}" --resync --resync-mode newer || { rm -f -- "$approved" "$approved.md5"; return 1; }
+    if ! rclone "${args[@]}" --resync --resync-mode newer; then
+      [[ -z $approved_dir ]] || rm -rf -- "$approved_dir"
+      return 1
+    fi
     if [[ -n $approved ]]; then
-      cp -- "$approved.md5" "$(gdrive_filters_file).md5" || return
-      rm -f -- "$approved" "$approved.md5"
+      local copied=1
+      cp -- "$approved.md5" "$real_filters.md5" || copied=""
+      rm -rf -- "$approved_dir"
+      [[ -n $copied ]] || return 1
     fi
     mkdir -p "$state" || return
     printf '%s\n' "$baseline" > "$marker" || return

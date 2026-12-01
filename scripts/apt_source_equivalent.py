@@ -25,7 +25,8 @@ def one_line_entries(text):
         if words and words[0].startswith('['):
             while words and not words[0].endswith(']'):
                 words.pop(0)
-            words.pop(0)  # The closing "[...]" word.
+            if words:
+                words.pop(0)  # The closing "[...]" word.
         if len(words) >= 2:
             uri, suite, components = words[0], words[1], tuple(sorted(words[2:]))
             yield norm_uri(uri), suite, components

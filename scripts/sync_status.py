@@ -274,10 +274,20 @@ def sync_dotfiles(ask):
         outgoing = listing_.stdout.splitlines()
         print(f'Dotfiles commits not on GitHub ({state.upstream}) yet:{bullets(outgoing, indent=2, limit=None)}')
         if ask and confirm('Push these commits?'):
-            # Only if GitHub's branch is still where the list was made from: the lease makes
-            # the push fail, instead of re-adding commits someone removed meanwhile.
-            lease = f'--force-with-lease=refs/heads/{branch}:{expected.stdout.strip()}'
-            if not run_step(source, 'push', '--quiet', '--no-follow-tags', lease, remote, f'{commit}:refs/heads/{branch}'):
+            # Never a forced push: the commit must build on the listed GitHub tip, and that
+            # tip must still be GitHub's (so nothing someone removed meanwhile comes back).
+            # A plain push is fast-forward only, so a newer commit there is never overwritten.
+            tip = expected.stdout.strip()
+            if git(source, 'merge-base', '--is-ancestor', tip, commit).returncode != 0:
+                print("[ERROR] Your dotfiles have diverged from GitHub, so nothing was pushed. "
+                      "Reconcile them with: chezmoi update", file=sys.stderr)
+                return 1
+            remote_tip = git(source, 'ls-remote', remote, f'refs/heads/{branch}', timeout=FETCH_TIMEOUT)
+            if remote_tip.returncode != 0 or remote_tip.stdout.split()[:1] != [tip]:
+                print('[ERROR] GitHub changed while you were answering, so nothing was pushed. Run this again.',
+                      file=sys.stderr)
+                return 1
+            if not run_step(source, 'push', '--quiet', '--no-follow-tags', remote, f'{commit}:refs/heads/{branch}'):
                 return 1
             print('Pushed.')
         else:
