@@ -96,13 +96,6 @@
         force: true
       when: not ansible_check_mode or desktop_apps_arduino_stat.stat.exists
 
-    - name: Prune superseded Arduino IDE versions
-      ansible.builtin.import_role:
-        name: prune_versions
-      vars:
-        prune_versions_dir: "{{ desktop_apps_arduino_versions_dir }}"
-        prune_versions_keep: "{{ pinned_downloads.arduino_ide.version }}"
-
     - name: Install Arduino IDE wrapper script
       ansible.builtin.copy:
         content: |
@@ -139,6 +132,14 @@
       changed_when: false
       when: not ansible_check_mode
 
+    # Only after the wrapper and desktop entry point at the new version.
+    - name: Prune superseded Arduino IDE versions
+      ansible.builtin.import_role:
+        name: prune_versions
+      vars:
+        prune_versions_dir: "{{ desktop_apps_arduino_versions_dir }}"
+        prune_versions_keep: "{{ pinned_downloads.arduino_ide.version }}"
+
 - name: Install Saleae Logic 2 AppImage and XWayland launcher
   tags:
     - saleae
@@ -148,18 +149,28 @@
         desktop_apps_saleae_appimage: "{{ workstation_home }}/Applications/Logic-{{ pinned_downloads.saleae.version }}-linux-x64.AppImage"
         desktop_apps_saleae_icon: "{{ workstation_home }}/.local/share/icons/hicolor/512x512/apps/saleae-logic.png"
 
-    - name: Check whether Saleae Logic destination directory exists
+    - name: Check whether the pinned Saleae Logic AppImage is present
       ansible.builtin.stat:
-        path: "{{ desktop_apps_saleae_appimage | dirname }}"
-      register: desktop_apps_saleae_dir_stat
+        path: "{{ desktop_apps_saleae_appimage }}"
+        get_checksum: false
+      register: desktop_apps_saleae_stat
 
+    # In check mode, get_url would download the whole AppImage just to discard it.
     - name: Download verified Saleae Logic 2 AppImage
       ansible.builtin.get_url:
         url: "{{ pinned_downloads.saleae.url }}"
         dest: "{{ desktop_apps_saleae_appimage }}"
         checksum: "sha256:{{ pinned_downloads.saleae.sha256 }}"
         mode: "0755"
-      when: not ansible_check_mode or desktop_apps_saleae_dir_stat.stat.exists
+      when: not ansible_check_mode or desktop_apps_saleae_stat.stat.exists
+
+    - name: Report Saleae Logic drift in check mode
+      ansible.builtin.debug:
+        msg: "Would download Saleae Logic {{ pinned_downloads.saleae.version }}"
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - not desktop_apps_saleae_stat.stat.exists
 
     - name: Ensure Saleae Logic icon directory exists
       ansible.builtin.file:
@@ -246,9 +257,40 @@
       changed_when: false
       failed_when: false
 
+    # Install when missing or older than the pin. A newer version (it updated
+    # itself, or you installed one) is kept: the pin only sets the minimum.
+    - name: Compare installed Synology Drive with the pinned version
+      ansible.builtin.command:
+        argv:
+          - dpkg
+          - --compare-versions
+          - "{{ (desktop_apps_synology_dpkg.stdout | trim).split('|') | last }}"
+          - lt
+          - "{{ pinned_downloads.synology.deb_version }}"
+      register: desktop_apps_synology_dpkg_older
+      check_mode: false
+      changed_when: false
+      failed_when: desktop_apps_synology_dpkg_older.rc not in [0, 1]
+      when: (desktop_apps_synology_dpkg.stdout | trim).startswith('install ok installed|')
+
+    - name: Decide whether Synology Drive needs installing
+      ansible.builtin.set_fact:
+        desktop_apps_synology_dpkg_install: >-
+          {{ not (desktop_apps_synology_dpkg.stdout | trim).startswith('install ok installed|')
+             or desktop_apps_synology_dpkg_older.rc == 0 }}
+
+    - name: Report a newer Synology Drive kept in place
+      ansible.builtin.debug:
+        msg: >-
+          Keeping Synology Drive {{ (desktop_apps_synology_dpkg.stdout | trim).split('|') | last }}: it is newer than the pinned
+          {{ pinned_downloads.synology.deb_version }}, and installing the pin would be a downgrade.
+      when:
+        - not desktop_apps_synology_dpkg_install | bool
+        - (desktop_apps_synology_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.synology.deb_version)
+
     - name: Download and install Synology Drive Debian package
       when:
-        - (desktop_apps_synology_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.synology.deb_version)
+        - desktop_apps_synology_dpkg_install | bool
         - not ansible_check_mode
       become: true
       block:
@@ -289,7 +331,7 @@
       changed_when: true
       when:
         - ansible_check_mode
-        - (desktop_apps_synology_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.synology.deb_version)
+        - desktop_apps_synology_dpkg_install | bool
 
 - name: Install Synology Hyper Backup Explorer
   tags:
@@ -391,13 +433,6 @@
         force: true
       when: not ansible_check_mode or desktop_apps_hbe_stat.stat.exists
 
-    - name: Prune superseded Hyper Backup Explorer versions
-      ansible.builtin.import_role:
-        name: prune_versions
-      vars:
-        prune_versions_dir: "{{ desktop_apps_hbe_versions_dir }}"
-        prune_versions_keep: "{{ pinned_downloads.hyper_backup_explorer.version }}"
-
     - name: Install Hyper Backup Explorer wrapper script
       ansible.builtin.copy:
         content: |
@@ -435,6 +470,14 @@
       changed_when: false
       when: not ansible_check_mode
 
+    # Only after the wrapper and desktop entry point at the new version.
+    - name: Prune superseded Hyper Backup Explorer versions
+      ansible.builtin.import_role:
+        name: prune_versions
+      vars:
+        prune_versions_dir: "{{ desktop_apps_hbe_versions_dir }}"
+        prune_versions_keep: "{{ pinned_downloads.hyper_backup_explorer.version }}"
+
 - name: Install optional AppImageLauncher package
   when: install_appimagelauncher | bool
   tags:
@@ -452,9 +495,40 @@
       changed_when: false
       failed_when: false
 
+    # Install when missing or older than the pin. A newer version (it updated
+    # itself, or you installed one) is kept: the pin only sets the minimum.
+    - name: Compare installed AppImageLauncher with the pinned version
+      ansible.builtin.command:
+        argv:
+          - dpkg
+          - --compare-versions
+          - "{{ (desktop_apps_ail_dpkg.stdout | trim).split('|') | last }}"
+          - lt
+          - "{{ pinned_downloads.appimagelauncher.deb_version }}"
+      register: desktop_apps_ail_dpkg_older
+      check_mode: false
+      changed_when: false
+      failed_when: desktop_apps_ail_dpkg_older.rc not in [0, 1]
+      when: (desktop_apps_ail_dpkg.stdout | trim).startswith('install ok installed|')
+
+    - name: Decide whether AppImageLauncher needs installing
+      ansible.builtin.set_fact:
+        desktop_apps_ail_dpkg_install: >-
+          {{ not (desktop_apps_ail_dpkg.stdout | trim).startswith('install ok installed|')
+             or desktop_apps_ail_dpkg_older.rc == 0 }}
+
+    - name: Report a newer AppImageLauncher kept in place
+      ansible.builtin.debug:
+        msg: >-
+          Keeping AppImageLauncher {{ (desktop_apps_ail_dpkg.stdout | trim).split('|') | last }}: it is newer than the pinned
+          {{ pinned_downloads.appimagelauncher.deb_version }}, and installing the pin would be a downgrade.
+      when:
+        - not desktop_apps_ail_dpkg_install | bool
+        - (desktop_apps_ail_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.appimagelauncher.deb_version)
+
     - name: Download and install AppImageLauncher Debian package
       when:
-        - (desktop_apps_ail_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.appimagelauncher.deb_version)
+        - desktop_apps_ail_dpkg_install | bool
         - not ansible_check_mode
       become: true
       block:
@@ -495,4 +569,4 @@
       changed_when: true
       when:
         - ansible_check_mode
-        - (desktop_apps_ail_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.appimagelauncher.deb_version)
+        - desktop_apps_ail_dpkg_install | bool

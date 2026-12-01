@@ -215,6 +215,9 @@
     - name: Check kicad-python venv python executable
       ansible.builtin.stat:
         path: "{{ workstation_home }}/.local/share/kicad-python/bin/python"
+        # Follow the link: after a Python upgrade bin/python can point at nothing,
+        # and that venv must be rebuilt, not reused.
+        follow: true
       register: desktop_apps_kicad_venv_stat
       when: desktop_apps_uv_which.rc == 0
 
@@ -257,6 +260,9 @@
             argv:
               - "{{ desktop_apps_uv_which.stdout | trim }}"
               - venv
+              - --clear
+              - --python
+              - /usr/bin/python3
               - "{{ workstation_home }}/.local/share/kicad-python"
           changed_when: true
           when: not desktop_apps_kicad_venv_stat.stat.exists

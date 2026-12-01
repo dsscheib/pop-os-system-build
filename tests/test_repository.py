@@ -1269,5 +1269,26 @@ main "$1"
         play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
         self.assertIn('ansible.builtin.package_facts', [next(iter(set(t) - {'name', 'tags'})) for t in play['pre_tasks']])
 
+    def test_user_directories_keep_their_existing_permissions(self):
+        tasks = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/tasks/main.yml').read_text())
+        task = next(t for t in tasks if t['name'] == 'Ensure workstation user directories exist')
+        self.assertEqual(task['ansible.builtin.file']['mode'], 'u=rwx')
+
+    def test_python_venvs_are_rebuilt_when_their_interpreter_is_gone(self):
+        def tasks(items):
+            for task in items or []:
+                yield task
+                yield from tasks(task.get('block'))
+
+        for path, name in (('workstation/tasks/main.yml', 'nvim-python'), ('desktop_apps/tasks/apt_apps.yml', 'kicad-python')):
+            with self.subTest(venv=name):
+                found = list(tasks(yaml.safe_load((REPO / 'ansible/roles' / path).read_text())))
+                stat = next(t for t in found if f'{name}/bin/python' in str(t.get('ansible.builtin.stat', {}).get('path', '')))
+                self.assertIs(stat['ansible.builtin.stat']['follow'], True)  # A dangling bin/python counts as missing.
+                venv = next(t for t in found if 'venv' in t.get('ansible.builtin.command', {}).get('argv', [])[1:2])
+                argv = venv['ansible.builtin.command']['argv']
+                self.assertIn('--clear', argv)
+                self.assertEqual(argv[argv.index('--python') + 1], '/usr/bin/python3')
+
 if __name__ == '__main__':
     unittest.main()

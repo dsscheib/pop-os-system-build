@@ -193,10 +193,13 @@ install_mise
 
         vendor_apps = yaml.safe_load((ANSIBLE_DIR / 'roles/desktop_apps/tasks/vendor_apps.yml').read_text(encoding='utf-8'))
         saleae_block = next(entry['block'] for entry in vendor_apps if 'saleae' in entry.get('tags', []))
-        saleae_dir_stat = next(t for t in saleae_block if t['name'] == 'Check whether Saleae Logic destination directory exists')
-        self.assertEqual(saleae_dir_stat['register'], 'desktop_apps_saleae_dir_stat')
+        # In check mode a missing AppImage is reported, not downloaded and thrown away.
+        saleae_stat = next(t for t in saleae_block if t['name'] == 'Check whether the pinned Saleae Logic AppImage is present')
+        self.assertEqual(saleae_stat['register'], 'desktop_apps_saleae_stat')
         saleae_dl = next(t for t in saleae_block if t['name'] == 'Download verified Saleae Logic 2 AppImage')
-        self.assertIn('desktop_apps_saleae_dir_stat.stat.exists', saleae_dl['when'])
+        self.assertEqual(saleae_dl['when'], 'not ansible_check_mode or desktop_apps_saleae_stat.stat.exists')
+        saleae_report = next(t for t in saleae_block if t['name'] == 'Report Saleae Logic drift in check mode')
+        self.assertEqual(saleae_report['when'], ['ansible_check_mode', 'not desktop_apps_saleae_stat.stat.exists'])
 
         flatpak_tasks = yaml.safe_load((ANSIBLE_DIR / 'roles/desktop_apps/tasks/flatpak.yml').read_text(encoding='utf-8'))
         fp_probe = next(t for t in flatpak_tasks if t['name'] == 'Check whether flatpak binary is installed')

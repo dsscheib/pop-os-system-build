@@ -1,9 +1,11 @@
 ---
+# Owner bits only: an existing folder keeps its permissions (a private 0700
+# Downloads stays private), and a new one gets your umask.
 - name: Ensure workstation user directories exist
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
-    mode: "0755"
+    mode: "u=rwx"
   loop:
     - "{{ workstation_home }}/Applications"
     - "{{ workstation_home }}/Projects"

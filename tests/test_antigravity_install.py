@@ -95,5 +95,18 @@ class AntigravityInstallTests(unittest.TestCase):
         self.assertEqual(self.link.resolve(), self.versions / '1.5.20')  # A failed install changes nothing.
 
 
+    def test_a_broken_pinned_binary_never_replaces_the_working_one(self):
+        self.install('1.5.20', '1.5.20')
+        self.activate('1.5.20')
+        broken = self.versions / '1.6.0' / 'antigravity'
+        broken.parent.mkdir(parents=True)
+        broken.write_text('#!/bin/sh\nexit 1\n')
+        broken.chmod(0o755)
+        result = self.apply(pin='1.6.0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Verify the pinned Antigravity CLI runs before switching to it', result.stdout)
+        self.assertEqual(self.link.resolve(), self.versions / '1.5.20')
+        self.assertEqual(self.folders(), ['1.5.20', '1.6.0'])  # Nothing pruned.
+
 if __name__ == '__main__':
     unittest.main()
