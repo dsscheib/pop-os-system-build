@@ -5,12 +5,25 @@ set -euo pipefail
 REPO_SRC=${1:-/workspace}
 export DEBIAN_FRONTEND=noninteractive
 
+# This gives a test account passwordless sudo and replaces /home/tester/repo:
+# never let it run on a real machine.
+if [[ ! -f /.dockerenv && ! -f /run/.containerenv ]]; then
+  echo "Refusing to run outside a disposable container (neither /.dockerenv nor /run/.containerenv found)." >&2
+  exit 1
+fi
+if [[ $EUID -ne 0 ]]; then
+  echo "This script must run as root inside the container." >&2
+  exit 1
+fi
+if id -u tester >/dev/null 2>&1; then
+  echo "Refusing to reuse an existing 'tester' account; start from a fresh container." >&2
+  exit 1
+fi
+
 apt-get update
 apt-get install -y sudo
 
-if ! id -u tester >/dev/null 2>&1; then
-  useradd -m -s /bin/bash tester
-fi
+useradd -m -s /bin/bash tester
 cat > /etc/sudoers.d/tester <<'EOF'
 Defaults env_keep += "DEBIAN_FRONTEND"
 tester ALL=(ALL) NOPASSWD:ALL

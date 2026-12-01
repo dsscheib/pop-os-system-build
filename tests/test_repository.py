@@ -1365,5 +1365,14 @@ main "$1"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'verified bytes')
 
+    def test_ci_container_harness_refuses_to_run_on_a_real_machine(self):
+        # Never executed for real here: stop before any change, since this host has no container marker.
+        if Path('/.dockerenv').exists() or Path('/run/.containerenv').exists():
+            self.skipTest('running inside a container')
+        result = subprocess.run(['bash', str(REPO / 'scripts/ci_container_test.sh'), str(REPO)],
+                                capture_output=True, text=True, env=dict(os.environ, PATH='/usr/bin:/bin'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Refusing to run outside a disposable container', result.stderr)
+
 if __name__ == '__main__':
     unittest.main()

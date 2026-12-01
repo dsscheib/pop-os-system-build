@@ -2,27 +2,24 @@
 - name: Check subordinate UID and GID ranges for workstation user
   ansible.builtin.command:
     argv:
-      - grep
-      - -q
-      - "^{{ workstation_user }}:"
-      - "{{ item }}"
-  loop:
-    - /etc/subuid
-    - /etc/subgid
-  register: containers_subid_checks
+      - python3
+      - "{{ repo_root }}/scripts/subid_range.py"
+      - "{{ workstation_user }}"
+  register: containers_subid_check
   changed_when: false
   check_mode: false
-  failed_when: false
 
+# Enough IDs, and none shared with another account (overlapping ranges let one
+# user's containers reach the other's files). The suggested range is free here.
 - name: Assert subordinate ID ranges are configured for rootless Podman
+  vars:
+    containers_subid: "{{ containers_subid_check.stdout | from_json }}"
   ansible.builtin.assert:
     that:
-      - containers_subid_checks.results[0].rc == 0
-      - containers_subid_checks.results[1].rc == 0
+      - containers_subid.ok
     fail_msg: >-
-      Rootless Podman needs subordinate IDs for {{ workstation_user }} in
-      /etc/subuid and /etc/subgid. Run:
-      sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {{ workstation_user }}
+      Rootless Podman needs its own subordinate IDs for {{ workstation_user }}:
+      {{ containers_subid.problems | join('; ') }}. Run: {{ containers_subid.command }}
 
 - name: Install rootless Podman packages
   ansible.builtin.apt:

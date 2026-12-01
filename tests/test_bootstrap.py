@@ -121,6 +121,8 @@ install_ansible
         logged = calls.read_text()
         self.assertIn('uv tool install --force --with-executables-from ansible-core ansible-core==', logged)
         self.assertIn('uv tool install --force ansible-lint==', logged)
+        # ansible-lint's own venv gets the pinned ansible-core, not PyPI's newest.
+        self.assertRegex(logged, r'ansible-lint==[0-9.]+ --with ansible-core==[0-9.]+')
 
     def test_bootstrap_install_mise_upgrades_outdated_local_mise(self):
         home = self.root / 'home'
@@ -155,6 +157,57 @@ curl() { printf 'should not download\n' >&2; return 99; }
 install_mise
 ''', home, self.root / 'work')
         self.assertEqual(skip_res.returncode, 0, skip_res.stderr)
+
+    def test_bootstrap_install_uv_upgrades_only_its_own_outdated_copy(self):
+        import hashlib, io, tarfile
+        home = self.root / 'home'
+        local_bin = home / '.local/bin'
+        local_bin.mkdir(parents=True)
+        (local_bin / 'uv').write_text('#!/bin/sh\necho "uv 0.1.0"\n')
+        (local_bin / 'uv').chmod(0o755)
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode='w:gz') as archive:
+            for name in ('uv', 'uvx'):
+                body = f'#!/bin/sh\necho new-{name}\n'.encode()
+                info = tarfile.TarInfo(f'uv-x86_64-unknown-linux-gnu/{name}')
+                info.size, info.mode = len(body), 0o755
+                archive.addfile(info, io.BytesIO(body))
+        tarball = self.root / 'uv.tar.gz'
+        tarball.write_bytes(payload.getvalue())
+        sha = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        work = self.root / 'work'
+        work.mkdir()
+        upgrade = self.bash('''
+HOME="$1"; WORK_DIR="$2"; UV_SHA256="$3"; PAYLOAD="$4"; SCRIPT_DIR="$5"
+PATH="$HOME/.local/bin:$PATH"
+curl() { cp "$PAYLOAD" "${@: -1}"; }
+install_uv
+''', home, work, sha, tarball, REPO)
+        self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+        self.assertEqual((local_bin / 'uv').read_text(), '#!/bin/sh\necho new-uv\n')
+        self.assertTrue((local_bin / 'uvx').exists())
+
+        # A uv installed elsewhere (a package manager's) is left alone.
+        other = self.root / 'usr-bin'
+        other.mkdir()
+        (other / 'uv').write_text('#!/bin/sh\necho "uv 0.1.0"\n')
+        (other / 'uv').chmod(0o755)
+        keep = self.bash('''
+PATH="$1:$PATH"
+curl() { echo 'should not download' >&2; return 99; }
+install_uv
+''', other)
+        self.assertEqual(keep.returncode, 0, keep.stderr)
+        self.assertIn('left alone', keep.stdout + keep.stderr)
+
+        # The pinned version is kept without downloading.
+        pinned = self.bash('''
+uv() { echo "uv $UV_VERSION (x86_64-unknown-linux-gnu)"; }
+curl() { echo 'should not download' >&2; return 99; }
+install_uv
+''')
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertIn('is already installed', pinned.stdout + pinned.stderr)
 
     def test_tpm_missing_plugin_probe_ignores_comments_and_strips_branch_refs(self):
         tasks = yaml.safe_load((ANSIBLE_DIR / 'roles/workstation/tasks/main.yml').read_text(encoding='utf-8'))

@@ -523,7 +523,7 @@ def report(root, pins, lookup_fn=lookup, out=sys.stdout):
     return rows
 
 
-def bump_named(root, names, lookup_fn=lookup, fetch=download, out=sys.stdout):
+def bump_named(root, names, lookup_fn=lookup, fetch=download, out=sys.stdout, known=None):
     by_name = {pin.name: pin for pin in PINS}
     unknown = [name for name in names if name not in by_name]
     if unknown:
@@ -540,7 +540,8 @@ def bump_named(root, names, lookup_fn=lookup, fetch=download, out=sys.stdout):
             failures += 1
             continue
         try:
-            info = lookup_fn(pin, current)
+            # Reuse a lookup already made (--bump-all), halving GitHub API calls.
+            info = (known or {}).get(name) or lookup_fn(pin, current)
             if info['version'] == current:
                 print(f'{name}: already up to date ({short(current)})', file=out)
                 continue
@@ -584,7 +585,8 @@ def main(argv=None):
                 return 1
             print('Every automatically bumpable pin is up to date.')
             return 0
-        return 1 if bump_named(ROOT, names) or failed else 0
+        known = {pin.name: info for pin, _, info, _ in results if info}
+        return 1 if bump_named(ROOT, names, known=known) or failed else 0
     report(ROOT, PINS)
     return 0
 

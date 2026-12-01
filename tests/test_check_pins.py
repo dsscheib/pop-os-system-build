@@ -408,5 +408,18 @@ class CheckPinsTests(unittest.TestCase):
         self.assertIn("Couldn't check", out.getvalue())
         self.assertNotIn('up to date', out.getvalue())
 
+    def test_bump_named_reuses_known_lookups(self):
+        pin = check_pins.PINS[0]
+        calls = []
+
+        def lookup(p, current):
+            calls.append(p.name)
+            return {'version': current}
+
+        with mock.patch.object(check_pins, 'current_value', return_value='1.0'):
+            check_pins.bump_named(self.root, [pin.name], lookup_fn=lookup, out=io.StringIO(),
+                                  known={pin.name: {'version': '1.0'}})
+        self.assertEqual(calls, [])
+
 if __name__ == '__main__':
     unittest.main()

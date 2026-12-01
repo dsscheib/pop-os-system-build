@@ -39,7 +39,8 @@ class HelperTests(unittest.TestCase):
         self.assertIn('chezmoi status failed: boom', err.getvalue())
 
 
-@unittest.skipUnless(CHEZMOI, 'Requires chezmoi')
+# CI installs chezmoi, so a skip there means these tests silently stopped running.
+@unittest.skipUnless(CHEZMOI or os.environ.get('CI') == 'true', 'Requires chezmoi')
 class CaptureTests(unittest.TestCase):
     """Runs the script against a scratch source and home through a chezmoi wrapper."""
 

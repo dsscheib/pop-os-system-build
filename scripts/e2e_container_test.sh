@@ -217,6 +217,13 @@ test -z "$(chezmoi status)"
 for cmd in chezmoi nvim rclone starship herdr; do
   command -v "$cmd" >/dev/null
 done
+# Step 5 ran before chezmoi existed, so its capture tests were skipped: run them now.
+capture_out=$(python3 -m unittest tests.test_chezmoi_capture -v 2>&1) || { printf '%s\n' "$capture_out" >&2; exit 1; }
+if grep -q 'skipped' <<<"$capture_out"; then
+  printf '%s\n' "$capture_out" >&2
+  echo "Chezmoi capture tests were skipped even though chezmoi is installed." >&2
+  exit 1
+fi
 bash ./scripts/auth.sh --step herdr
 GDRIVE_OAUTH_ENV=/tmp/no-such-oauth.env GDRIVE_CLIENT_ID='' GDRIVE_CLIENT_SECRET='' \
   bash ./scripts/auth.sh --step gdrive </dev/null

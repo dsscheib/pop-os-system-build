@@ -93,18 +93,35 @@ install_apt_prereqs() {
   sudo apt-get install -y ca-certificates curl git gnupg tar xz-utils python3 python3-venv python3-yaml python3-debian python3-apt age
 }
 
+# Like install_mise: keep a uv that is already the pinned version, leave one
+# installed elsewhere (a package manager's) alone, and otherwise install or
+# upgrade ~/.local/bin/uv, so bumping UV_VERSION takes effect on rerun.
 install_uv() {
-  local local_bin="$HOME/.local/bin"
+  local local_bin="$HOME/.local/bin" uv_bin="" current_uv="" name staged
   if command -v uv >/dev/null; then
-    log_info "uv is already installed: $(command -v uv)"
+    uv_bin=$(command -v uv)
+    current_uv=$(uv --version 2>/dev/null | head -n1 || true)
+  fi
+  if [[ -n $uv_bin && $current_uv =~ (^|[^0-9.])${UV_VERSION//./\\.}([^0-9.]|$) ]]; then
+    log_info "uv $UV_VERSION is already installed: $uv_bin"
+    return 0
+  elif [[ -n $uv_bin && $uv_bin != "$local_bin/uv" ]]; then
+    log_info "uv is already installed outside $local_bin, so it is left alone: $uv_bin ($current_uv)"
     return 0
   fi
   log_info "Installing verified uv $UV_VERSION..."
   download_verified "$UV_URL" "$WORK_DIR/uv.tar.gz" "$UV_SHA256" || return
   python3 "$SCRIPT_DIR/scripts/st_assets.py" tar "$WORK_DIR/uv.tar.gz" "$WORK_DIR/uv" || return
   install -d -m 0755 "$local_bin" || return
-  install -m 0755 "$WORK_DIR/uv/uv-x86_64-unknown-linux-gnu/uv" "$local_bin/uv" || return
-  install -m 0755 "$WORK_DIR/uv/uv-x86_64-unknown-linux-gnu/uvx" "$local_bin/uvx" || return
+  for name in uv uvx; do
+    staged=$(mktemp "$local_bin/.$name.XXXXXX") || return
+    if ! install -m 0755 "$WORK_DIR/uv/uv-x86_64-unknown-linux-gnu/$name" "$staged" \
+        || ! mv -Tf -- "$staged" "$local_bin/$name"; then
+      rm -f -- "$staged"
+      return 1
+    fi
+  done
+  hash -r
 }
 
 install_mise() {
@@ -144,13 +161,17 @@ install_ansible() {
     hash -r
   fi
   if command -v ansible-lint >/dev/null; then
-    current_lint=$(ansible-lint --version 2>/dev/null | head -n1 || true)
+    # Strip colors: ansible-lint colors its version line even when piped.
+    current_lint=$(ansible-lint --version 2>/dev/null | head -n1 | sed 's/\x1b\[[0-9;]*m//g' || true)
   fi
-  if [[ $current_lint =~ (^|[^0-9.])${ANSIBLE_LINT_VERSION//./\\.}([^0-9.]|$) ]]; then
-    log_info "ansible-lint $ANSIBLE_LINT_VERSION is already installed: $(command -v ansible-lint)"
+  # ansible-lint runs in its own venv with its own ansible-core: pin that one too,
+  # or lint checks against whatever ansible-core PyPI has today.
+  if [[ $current_lint =~ (^|[^0-9.])${ANSIBLE_LINT_VERSION//./\\.}([^0-9.]|$) \
+        && $current_lint == *"ansible-core:${ANSIBLE_CORE_VERSION} "* ]]; then
+    log_info "ansible-lint $ANSIBLE_LINT_VERSION (ansible-core $ANSIBLE_CORE_VERSION) is already installed: $(command -v ansible-lint)"
   else
-    log_info "Installing pinned ansible-lint $ANSIBLE_LINT_VERSION via uv..."
-    uv tool install --force "ansible-lint==${ANSIBLE_LINT_VERSION}"
+    log_info "Installing pinned ansible-lint $ANSIBLE_LINT_VERSION with ansible-core $ANSIBLE_CORE_VERSION via uv..."
+    uv tool install --force "ansible-lint==${ANSIBLE_LINT_VERSION}" --with "ansible-core==${ANSIBLE_CORE_VERSION}"
     hash -r
   fi
   log_info "Installing Ansible Galaxy collections..."
