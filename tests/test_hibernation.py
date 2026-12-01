@@ -3,6 +3,7 @@ import contextlib
 import importlib
 import io
 import json
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -185,6 +186,11 @@ class HibernationTests(unittest.TestCase):
         hook = self.setup.path(hibernation.S2H_HOOK)
         self.assertEqual(hook.read_text(), hibernation.S2H_HOOK_TEXT)
         self.assertEqual(hook.stat().st_mode & 0o777, 0o755)
+        # COSMIC's idle timer runs a plain suspend; on battery it must hibernate too.
+        dropin = self.setup.path(hibernation.SUSPEND_DROPIN)
+        self.assertEqual(dropin.read_text(), hibernation.SUSPEND_DROPIN_TEXT)
+        self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(dropin.parent.name, 'systemd-suspend.service.d')
         options = json.loads(self.setup.read('/etc/kernelstub/configuration'))['user']['kernel_options']
         self.assertEqual(options, ['quiet', 'rootflags=subvol=@', 'resume=UUID=aaaa-bbbb', 'resume_offset=123456'])
         commands = [call[0] for call in self.setup.calls]
@@ -358,6 +364,7 @@ class HibernationTests(unittest.TestCase):
                     self.setup.configure()
                 self.assertFalse(self.setup.path('/etc/systemd/logind.conf.d/90-lid-close.conf').exists())
                 self.assertFalse(self.setup.path(hibernation.POLKIT_RULE).exists())
+                self.assertFalse(self.setup.path(hibernation.SUSPEND_DROPIN).exists())
 
     def test_requires_an_initramfs_generator_with_resume_support(self):
         self.setup.path(hibernation.INITRAMFS_TOOLS_RESUME).unlink()
@@ -454,6 +461,7 @@ class HibernationTests(unittest.TestCase):
         self.assertFalse(any(call[0] == 'kernelstub' for call in self.setup.calls))
         self.assertFalse(self.setup.path('/etc/systemd/logind.conf.d/90-lid-close.conf').exists())
         self.assertFalse(self.setup.path(hibernation.POLKIT_RULE).exists())
+        self.assertFalse(self.setup.path(hibernation.SUSPEND_DROPIN).exists())
 
     def test_verifies_published_boot_parameters(self):
         self.setup.fail_publish = True
@@ -471,6 +479,7 @@ class HibernationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overrides AllowSuspendThenHibernate'):
             self.setup.configure()
         self.assertFalse(self.setup.path('/etc/systemd/logind.conf.d/90-lid-close.conf').exists())
+        self.assertFalse(self.setup.path(hibernation.SUSPEND_DROPIN).exists())
 
     def test_failed_unmount_does_not_remove_mountpoint_contents(self):
         directory = self.root / 'top-level'
@@ -662,3 +671,36 @@ class SuspendThenHibernateHookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn('pop-workstation-s2h-timer: skipped:', result.stderr)
         self.assertFalse(self.state.exists())
+
+
+class BatterySuspendDropinTests(unittest.TestCase):
+    """Runs the drop-in's ExecStart command with fake systemd-ac-power and systemd-sleep."""
+
+    def setUp(self):
+        self.directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.directory)
+        self.ac = self.directory / 'systemd-ac-power'
+        self.sleep = self.directory / 'systemd-sleep'
+        self.sleep.write_text('#!/bin/sh\necho "$@"\n')
+        self.sleep.chmod(0o755)
+
+    def run_with_ac_power(self, online):
+        self.ac.write_text(f'#!/bin/sh\nexit {0 if online else 1}\n')
+        self.ac.chmod(0o755)
+        lines = [line for line in hibernation.SUSPEND_DROPIN_TEXT.splitlines()
+                 if line.startswith('ExecStart=')]
+        # The empty ExecStart= must come first, clearing the stock plain suspend.
+        self.assertEqual(lines[0], 'ExecStart=')
+        self.assertEqual(len(lines), 2)
+        command = shlex.split(lines[1].split('=', 1)[1])
+        self.assertEqual(command[:2], ['/bin/sh', '-c'])
+        script = (command[2].replace('/usr/bin/systemd-ac-power', str(self.ac))
+                  .replace('/usr/lib/systemd/systemd-sleep', str(self.sleep)))
+        self.assertNotEqual(script, command[2])
+        return subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True, check=True).stdout
+
+    def test_battery_suspend_then_hibernates(self):
+        self.assertEqual(self.run_with_ac_power(False), 'suspend-then-hibernate\n')
+
+    def test_ac_power_only_suspends(self):
+        self.assertEqual(self.run_with_ac_power(True), 'suspend\n')

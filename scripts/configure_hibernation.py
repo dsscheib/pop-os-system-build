@@ -66,6 +66,19 @@ polkit.addRule(function(action, subject) {
     }
 });
 '''
+# COSMIC's idle timer and its Suspend menu item run a plain `systemctl suspend`,
+# which never hibernates, so a laptop left open on battery drained it while
+# suspended. This drop-in makes every suspend on battery suspend-then-hibernate.
+# On AC it stays a plain suspend; systemd-ac-power is the same check logind
+# uses to choose HandleLidSwitchExternalPower=.
+SUSPEND_DROPIN = '/etc/systemd/system/systemd-suspend.service.d/90-pop-battery-hibernate.conf'
+SUSPEND_DROPIN_TEXT = '''\
+# Installed by pop-os-system-build (scripts/configure_hibernation.py).
+# On battery, suspend then hibernate after HibernateDelaySec=; on AC, only suspend.
+[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'if /usr/bin/systemd-ac-power; then exec /usr/lib/systemd/systemd-sleep suspend; else exec /usr/lib/systemd/systemd-sleep suspend-then-hibernate; fi'
+'''
 # systemd 255 (24.04) reads sleep hooks only from /usr/lib/systemd/system-sleep.
 # This file is ours alone; systemd-sleep would also run any executable backup
 # copy left beside it, so it is written without one.
@@ -373,7 +386,8 @@ class Hibernation:
         for name in ('/etc/fstab', '/etc/kernelstub/configuration',
                      INITRAMFS_TOOLS_CONF, DRACUT_CONF,
                      '/etc/systemd/sleep.conf.d/90-pop-hibernation.conf',
-                     '/etc/systemd/logind.conf.d/90-lid-close.conf', POLKIT_RULE, S2H_HOOK, '/swap'):
+                     '/etc/systemd/logind.conf.d/90-lid-close.conf', SUSPEND_DROPIN, POLKIT_RULE, S2H_HOOK,
+                     '/swap'):
             if self.path(name).is_symlink():
                 raise ValueError(f'Refusing a symlink at {name}')
         swap = self.path(SWAP)
@@ -557,18 +571,19 @@ class Hibernation:
         lid_changed = self.write('/etc/systemd/logind.conf.d/90-lid-close.conf',
                                  '[Login]\nHandleLidSwitch=suspend-then-hibernate\n'
                                  'HandleLidSwitchExternalPower=suspend\nHandleLidSwitchDocked=ignore\n')
+        suspend_changed = self.write(SUSPEND_DROPIN, SUSPEND_DROPIN_TEXT)
         # polkitd watches its rules directories, so the rule applies immediately.
         polkit_changed = self.write(POLKIT_RULE, POLKIT_RULE_TEXT)
-        if fstab_changed or sleep_changed or lid_changed:
+        if fstab_changed or sleep_changed or lid_changed or suspend_changed:
             self.run('systemctl', 'daemon-reload')
         changed = any((subvol_changed, swap_changed, fstab_changed, resume_changed,
                        sleep_changed, hook_changed, kernelstub_changed, boot_changed, lid_changed,
-                       polkit_changed))
+                       suspend_changed, polkit_changed))
         if changed:
             print(f'Hibernation configured: {SWAP} ({swap.stat().st_size // GIB} GiB).')
             print('Reboot to load the new resume settings, then test: systemctl hibernate')
-            print(f'After reboot, closing the lid on battery suspends and then hibernates after {HIBERNATE_DELAY}; '
-                  'on AC it suspends, and docked it is ignored.')
+            print(f'After reboot, any suspend on battery (lid, idle timer or menu) hibernates after '
+                  f'{HIBERNATE_DELAY}; on AC it only suspends, and a docked lid is ignored.')
             print('A successful hibernate/resume cycle is required to verify hardware and driver support.')
         else:
             print(f'Hibernation already configured: {SWAP} ({swap.stat().st_size // GIB} GiB).')
