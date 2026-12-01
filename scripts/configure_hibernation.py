@@ -24,7 +24,7 @@ from st_assets import atomic_text
 GIB = 1024 ** 3
 SWAP = '/swap/hibernate.swap'
 # How long the lid-close suspend lasts before the machine hibernates.
-HIBERNATE_DELAY = '1h'
+HIBERNATE_DELAY = '15min'
 INITRAMFS_TOOLS_RESUME = '/usr/share/initramfs-tools/scripts/local-premount/resume'
 INITRAMFS_TOOLS_CONF = '/etc/initramfs-tools/conf.d/resume'
 # mkinitramfs sources every file in conf.d, not just *.conf, so a backup kept
