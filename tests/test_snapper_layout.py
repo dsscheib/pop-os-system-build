@@ -25,7 +25,11 @@ class SnapperLayoutTests(unittest.TestCase):
         preflight = [t for t in play['pre_tasks'] if t.get('ansible.builtin.include_role', {}).get('tasks_from') == 'layout.yml']
         self.assertEqual(len(preflight), 1)
         self.assertIn('always', preflight[0]['tags'])
-        self.assertEqual(preflight[0]['when'], 'enable_snapper | bool')
+        self.assertEqual(preflight[0]['when'], [
+            'enable_snapper | bool',
+            "'snapper' not in ansible_skip_tags",
+            "'all' in ansible_run_tags or 'snapper' in ansible_run_tags",
+        ])
         main = yaml.safe_load((REPO / 'ansible/roles/snapper/tasks/main.yml').read_text())
         self.assertNotIn('Verify @ and @snapshots Btrfs mount layout', [t['name'] for t in main])
 
@@ -55,6 +59,28 @@ class SnapperLayoutTests(unittest.TestCase):
         self.assertIn('Nothing has been changed yet', output)
         self.assertIn('enable_snapper: false', output)
 
+
+    @unittest.skipUnless(shutil.which('ansible-playbook'), 'ansible-playbook is not installed')
+    def test_preflight_runs_only_when_the_snapper_role_would(self):
+        play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
+        when = next(t['when'] for t in play['pre_tasks']
+                    if t.get('ansible.builtin.include_role', {}).get('tasks_from') == 'layout.yml')
+        probe = yaml.safe_dump([{'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
+                                 'vars': {'enable_snapper': True},
+                                 'tasks': [{'name': 'Preflight', 'ansible.builtin.debug': {'msg': 'PREFLIGHT RAN'},
+                                            'when': when, 'tags': ['always']}]}])
+        with tempfile.TemporaryDirectory() as temp:
+            playbook = Path(temp) / 'probe.yml'
+            playbook.write_text(probe)
+            env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+                       ANSIBLE_NOCOLOR='1')
+            for args, runs in (([], True), (['--tags', 'snapper'], True), (['--skip-tags', 'snapper,systemd_live'], False),
+                               (['--tags', 'browsers'], False)):
+                with self.subTest(args=args):
+                    result = subprocess.run(['ansible-playbook', str(playbook), *args], env=env,
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual('PREFLIGHT RAN' in result.stdout, runs, result.stdout)
 
 if __name__ == '__main__':
     unittest.main()

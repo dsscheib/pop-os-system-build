@@ -38,7 +38,12 @@
         apply:
           tags:
             - always
-      when: enable_snapper | bool
+      # Only when the snapper role will run: not with --skip-tags snapper, and not for
+      # `mise run role <other>` (its tasks are tagged, so --tags must select them).
+      when:
+        - enable_snapper | bool
+        - "'snapper' not in ansible_skip_tags"
+        - "'all' in ansible_run_tags or 'snapper' in ansible_run_tags"
       tags:
         - always
 
