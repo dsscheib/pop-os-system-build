@@ -487,7 +487,6 @@ install_uv
             'claude_code_key',
             'kicad_key',
             'google_chrome_key',
-            'brave_browser_key',
             'llvm_key',
         }
         self.assertEqual(set(v2_downloads.keys()), expected_keys)
@@ -637,7 +636,6 @@ install_uv
         for rel_path in (
             'roles/toolchains/tasks/llvm.yml',
             'roles/browsers/tasks/chrome.yml',
-            'roles/browsers/tasks/brave.yml',
         ):
             tasks = yaml.safe_load((ANSIBLE_DIR / rel_path).read_text())
             self.assertTrue(

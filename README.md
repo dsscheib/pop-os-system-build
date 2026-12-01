@@ -169,14 +169,14 @@ Use any of these names with `mise run role <name>`:
 | `snapper` | Snapper root snapshots, `snapper-rollback`, snapshots around APT upgrades, optional hibernation |
 | `toolchains` (`gcc`, `llvm`, `arm`, `avr`, `riscv`) | Newest GCC/G++ and LLVM/Clang (from `apt.llvm.org`), linked into `~/.local/bin`, plus ARM, AVR and RISC-V cross-compilers |
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |
-| `browsers` (`firefox`, `chrome`, `brave`) | Firefox Developer Edition (Mozilla's APT repo) and privacy policies for it and Pop's Firefox (Strict tracking protection, no telemetry, uBlock Origin; change them with `firefox_policies` in `local.yml`), Google Chrome, and Brave with its Rewards, Wallet, VPN, Leo AI, Talk, News and usage reporting switched off by policy (change the list with `brave_policies` in `local.yml`) |
+| `browsers` (`firefox`, `chrome`) | Firefox Developer Edition (Mozilla's APT repo) and privacy policies for it and Pop's Firefox (Strict tracking protection, no telemetry, uBlock Origin; change them with `firefox_policies` in `local.yml`), and Google Chrome |
 | `desktop_apps` (`fonts`, `vscode`, `kicad`, `flatpak`, `arduino`, `saleae`, `synology`, `hyper_backup`, `cosmic_swipe`) | JetBrainsMono Nerd Font, VS Code, KiCad 10 with `kicad-python`, FreeCAD and OrcaSlicer (Flathub), Arduino IDE 2, Saleae Logic 2, Synology Drive, Hyper Backup Explorer, and on COSMIC the cosmic-swipe four-finger gestures (with a touchpad-only udev rule, so no `input` group) |
 | `ai_agents` (`claudecode`, `antigravity`) | Claude Code and the Antigravity CLI (`agy`), with Antigravity set to ask before destructive git commands |
 | `workstation` (`chezmoi`, `mise`, `neovim`, `tmux`) | Applies dotfile changes, installs missing Mise tools, sets up the Neovim Python provider and config, and installs tmux plugins |
 | `completions` | Shell completions for `codex`, `herdr`, `rustup` and `cargo` |
 | `stm32` | ST-LINK udev rules and STMicroelectronics tools (opt-in; see below) |
 
-Vendor APT repositories (Mozilla, Google Chrome, Brave, VS Code, GitHub CLI, Claude Code) rank everything except their own packages below Pop!_OS and Ubuntu, so they can't replace a system package. That's a ranking, not a ban: a package only the vendor ships can still be installed as a dependency. apt.llvm.org and the KiCad PPA are trusted without that limit, because LLVM's libraries share names with Ubuntu's and the KiCad PPA is meant to replace Ubuntu's `kicad`.
+Vendor APT repositories (Mozilla, Google Chrome, VS Code, GitHub CLI, Claude Code) rank everything except their own packages below Pop!_OS and Ubuntu, so they can't replace a system package. That's a ranking, not a ban: a package only the vendor ships can still be installed as a dependency. apt.llvm.org and the KiCad PPA are trusted without that limit, because LLVM's libraries share names with Ubuntu's and the KiCad PPA is meant to replace Ubuntu's `kicad`.
 
 ## Optional extras
 
