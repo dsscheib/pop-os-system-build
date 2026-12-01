@@ -65,7 +65,10 @@ Defaults env_keep += "DEBIAN_FRONTEND"
 tester ALL=(ALL) NOPASSWD:ALL
 EOF
 chmod 0440 /etc/sudoers.d/tester
-usermod --add-subuids 100000-165535 --add-subgids 100000-165535 tester
+# Give tester a range nobody else has (the image's own "ubuntu" account already
+# holds 100000-165535); the containers role rejects overlapping ranges.
+subid_start=$(cat /etc/subuid /etc/subgid 2>/dev/null | awk -F: 'NF == 3 { end = $2 + $3; if (end > max) max = end } END { print (max > 100000 ? max : 100000) }')
+usermod --add-subuids "$subid_start-$((subid_start + 65535))" --add-subgids "$subid_start-$((subid_start + 65535))" tester
 
 rm -rf /home/tester/repo
 cp -a "$REPO_SRC" /home/tester/repo
@@ -116,7 +119,8 @@ encryption = "age"
   recipient = "$AGE_PUB"
 TOML
 
-printf 'GDRIVE_CLIENT_ID="test-client-id"\nGDRIVE_CLIENT_SECRET="test-client-secret"\n' \
+# A well-formed (fake) client ID, so auth.sh gets past its format check to the step under test.
+printf 'GDRIVE_CLIENT_ID="test-client-id.apps.googleusercontent.com"\nGDRIVE_CLIENT_SECRET="test-client-secret"\n' \
   | age -r "$AGE_PUB" -o /tmp/fixtures/dotfiles-src/dot_config/rclone/encrypted_private_gdrive-oauth.env.age
 
 cat > /tmp/fixtures/dotfiles-src/dot_config/mise/config.toml <<'TOML'
@@ -193,10 +197,29 @@ ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml \
 
 echo "=== [4b] Probe flatpak behavior in container (expected: report cleanly if no session dbus) ==="
 set +e
-ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml --tags flatpak
+flatpak_out=$(ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml --tags flatpak 2>&1)
 flatpak_rc=$?
 set -e
+printf '%s\n' "$flatpak_out"
 echo "Flatpak container probe exit code: $flatpak_rc"
+# A container has no D-Bus, so installing apps fails with "Could not connect". That is
+# the only acceptable failure: the Flathub remote must still have been configured.
+# The Flathub remote must be configured whether or not the installs could run.
+if ! flatpak remote-list --user --columns=name | grep -qx flathub; then
+  echo "The Flatpak role didn't configure the Flathub remote." >&2
+  exit 1
+fi
+if (( flatpak_rc != 0 )); then
+  # Observed in ubuntu:24.04: ansible-playbook exits 2 and flatpak reports the missing bus socket.
+  if (( flatpak_rc != 2 )) \
+      || ! grep -q 'Failed to install .*: Could not connect: No such file or directory' <<<"$flatpak_out"; then
+    echo "Flatpak role failed for a reason other than the container's missing D-Bus." >&2
+    exit 1
+  fi
+elif ! grep -q 'Install Flathub desktop applications' <<<"$flatpak_out"; then
+  echo "The Flatpak role passed without reaching its install step." >&2
+  exit 1
+fi
 
 echo "=== [5/10] Run mise run check (0 skipped dependencies) inside converged container ==="
 mise run check
@@ -211,18 +234,27 @@ export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 
 test -f "$HOME/.config/rclone/gdrive-oauth.env"
 [[ $(stat -c %a "$HOME/.config/rclone/gdrive-oauth.env") == "600" ]]
-grep -Fq 'GDRIVE_CLIENT_ID="test-client-id"' "$HOME/.config/rclone/gdrive-oauth.env"
+grep -Fq 'GDRIVE_CLIENT_ID="test-client-id.apps.googleusercontent.com"' "$HOME/.config/rclone/gdrive-oauth.env"
 test -z "$(chezmoi status)"
 for cmd in chezmoi nvim rclone starship herdr; do
   command -v "$cmd" >/dev/null
 done
+# Step 5 ran before chezmoi existed, so its capture tests were skipped: run them now.
+capture_out=$(python3 -m unittest tests.test_chezmoi_capture -v 2>&1) || { printf '%s\n' "$capture_out" >&2; exit 1; }
+if grep -q 'skipped=' <<<"$capture_out"; then  # unittest's summary, e.g. "OK (skipped=4)"
+  printf '%s\n' "$capture_out" >&2
+  echo "Chezmoi capture tests were skipped even though chezmoi is installed." >&2
+  exit 1
+fi
 bash ./scripts/auth.sh --step herdr
 GDRIVE_OAUTH_ENV=/tmp/no-such-oauth.env GDRIVE_CLIENT_ID='' GDRIVE_CLIENT_SECRET='' \
   bash ./scripts/auth.sh --step gdrive </dev/null
-if bash ./scripts/auth.sh --step gdrive </dev/null; then
+if gdrive_out=$(bash ./scripts/auth.sh --step gdrive </dev/null 2>&1); then
   echo "Expected non-TTY gdrive auth without remote to return non-zero." >&2
   exit 1
 fi
+# It must stop because sign-in needs a terminal, not on some earlier check.
+grep -Fq 'Google Drive needs signing in' <<<"$gdrive_out" || { printf '%s\n' "$gdrive_out" >&2; exit 1; }
 
 echo "=== [7/10] Day-2 Pass 2 Apply (TPM plugins, Neovim post-sync, completions, Herdr skill/hooks) ==="
 ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml \

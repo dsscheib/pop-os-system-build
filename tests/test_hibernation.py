@@ -207,6 +207,69 @@ class HibernationTests(unittest.TestCase):
         self.assertEqual(sum(call[0] == 'swapon' and '--priority' in call
                              for call in self.setup.calls), 0)
 
+    def test_resume_backup_never_lands_where_mkinitramfs_reads_it(self):
+        # mkinitramfs sources every file in conf.d; a backup there would be read
+        # after `resume` and put the old RESUME= back.
+        conf = self.setup.path(hibernation.INITRAMFS_TOOLS_CONF)
+        conf.parent.mkdir(parents=True)
+        conf.write_text('RESUME=none\n')
+        self.assertTrue(self.setup.configure())
+        self.assertEqual(sorted(p.name for p in conf.parent.iterdir()), ['resume'])
+        backup = self.setup.path(hibernation.BACKUP_DIR) / 'resume.pre-hibernation'
+        self.assertEqual(backup.read_text(), 'RESUME=none\n')
+
+    def test_a_backup_left_in_conf_d_by_an_older_version_is_moved_out(self):
+        conf = self.setup.path(hibernation.INITRAMFS_TOOLS_CONF)
+        conf.parent.mkdir(parents=True)
+        conf.write_text('RESUME=UUID=aaaa-bbbb\n')
+        stale = conf.with_name('resume.pre-hibernation')
+        stale.write_text('RESUME=none\n')
+        self.setup.configure()
+        self.assertFalse(stale.exists())
+        backup = self.setup.path(hibernation.BACKUP_DIR) / 'resume.pre-hibernation'
+        self.assertEqual(backup.read_text(), 'RESUME=none\n')
+        # The initramfs still held the stale override, so it must be rebuilt.
+        self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
+
+    def test_a_failed_initramfs_rebuild_is_retried_on_the_next_run(self):
+        conf = self.setup.path(hibernation.INITRAMFS_TOOLS_CONF)
+        conf.parent.mkdir(parents=True)
+        conf.write_text('RESUME=UUID=aaaa-bbbb\n')
+        conf.with_name('resume.pre-hibernation').write_text('RESUME=none\n')
+        original_run = self.setup.run
+
+        def failing_rebuild(*args):
+            if args[0] == 'update-initramfs':
+                raise subprocess.CalledProcessError(1, args)
+            return original_run(*args)
+
+        self.setup.run = failing_rebuild
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.setup.configure()
+        self.assertTrue(self.setup.path(hibernation.REBUILD_PENDING).exists())
+        self.setup.run = original_run
+        self.setup.calls.clear()
+        self.setup.configure()
+        self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
+        self.assertFalse(self.setup.path(hibernation.REBUILD_PENDING).exists())
+
+    def test_a_run_that_stops_after_changing_resume_still_rebuilds_next_time(self):
+        original_write = self.setup.write
+
+        def stop_at_the_sleep_hook(name, *args, **kwargs):
+            if name == hibernation.S2H_HOOK:
+                raise OSError('interrupted')
+            return original_write(name, *args, **kwargs)
+
+        self.setup.write = stop_at_the_sleep_hook
+        with self.assertRaises(OSError):
+            self.setup.configure()
+        self.assertTrue(self.setup.path(hibernation.REBUILD_PENDING).exists())
+        self.setup.write = original_write
+        self.setup.calls.clear()
+        self.setup.configure()
+        self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
+
     def test_replacing_an_older_sleep_hook_leaves_no_second_hook(self):
         # systemd-sleep runs every executable in the hook directory, so a backup
         # copy of the old hook would run as well.

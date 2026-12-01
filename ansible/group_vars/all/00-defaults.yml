@@ -11,6 +11,55 @@ ubuntu_version: "{{ ansible_facts['distribution_version'] }}"
 
 # System role behavior
 system_apt_upgrade: true
+# Old APT source files the vendor roles replace with deb822 .sources files, the file
+# that replaces each, and the tags of the role that owns it. A leftover duplicate can
+# repeat a source with a different Signed-By, which makes every APT command fail, so
+# the playbook removes it before anything reads the APT cache, but only when its role
+# is part of the run and its replacement is a usable, enabled source: until then it
+# may be the only source for that app, and its own role migrates it.
+legacy_apt_sources:
+  - legacy: /etc/apt/sources.list.d/githubcli.list
+    replacement: /etc/apt/sources.list.d/githubcli.sources
+    tags: [system]
+  - legacy: /etc/apt/sources.list.d/llvm.list
+    replacement: /etc/apt/sources.list.d/llvm.sources
+    tags: [toolchains, llvm]
+  - legacy: /etc/apt/sources.list.d/mozilla.list
+    replacement: /etc/apt/sources.list.d/mozilla.sources
+    tags: [browsers, firefox]
+  - legacy: /etc/apt/sources.list.d/google-chrome.list
+    replacement: /etc/apt/sources.list.d/pop-google-chrome.sources
+    tags: [browsers, chrome]
+  - legacy: /etc/apt/sources.list.d/google-chrome.sources
+    replacement: /etc/apt/sources.list.d/pop-google-chrome.sources
+    tags: [browsers, chrome]
+  - legacy: /etc/apt/sources.list.d/brave-browser-release.list
+    replacement: /etc/apt/sources.list.d/pop-brave-browser.sources
+    tags: [browsers, brave]
+  - legacy: /etc/apt/sources.list.d/brave-browser-release.sources
+    replacement: /etc/apt/sources.list.d/pop-brave-browser.sources
+    tags: [browsers, brave]
+  - legacy: /etc/apt/sources.list.d/vscode.list
+    replacement: /etc/apt/sources.list.d/vscode.sources
+    tags: [desktop_apps, desktop_gui, vscode]
+  - legacy: /etc/apt/sources.list.d/kicad.list
+    replacement: /etc/apt/sources.list.d/kicad.sources
+    tags: [desktop_apps, desktop_gui, kicad]
+  - legacy: /etc/apt/sources.list.d/claude-code.list
+    replacement: /etc/apt/sources.list.d/claude-code.sources
+    tags: [ai_agents, claudecode]
+
+# PATH for tasks that run your tools: ~/.local/bin and Mise shims first, then the
+# PATH Ansible was started with. Read with a lookup, not from gathered facts: the
+# env facts would put your whole environment (any exported token too) in the
+# on-disk fact cache, so the playbook skips gathering them.
+workstation_system_path: "{{ lookup('ansible.builtin.env', 'PATH', default='/usr/bin:/bin') }}"
+workstation_path: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ workstation_system_path }}"
+# Records the lazy-lock.json checksum of the last successful Neovim plugin restore.
+workstation_nvim_restored_file: "{{ workstation_home }}/.local/state/pop-workstation/nvim-restored-lazy-lock.sha256"
+# Chezmoi that `mise run auth` runs on a fresh machine, before your dotfiles
+# (and their Mise pins) exist. Bump with: mise run pins -- --bump chezmoi-bootstrap
+chezmoi_bootstrap_version: "v2.74.2"
 snapper_rollback_commit: "04488f2350e8ec214277fe7de608492a9ee665a7"
 install_samsung_970_evo_nvme_rule: false
 

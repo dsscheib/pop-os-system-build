@@ -225,6 +225,23 @@ publish_install
         self.assertFalse((extracted / 'a/b/link').is_symlink())
         self.assertFalse((extracted / 'a/b/link').exists())
 
+    def test_tar_final_pass_removes_deferred_escaping_symlink(self):
+        tar_path = self.root / 'deferred-escape.tar'
+        with tarfile.open(tar_path, 'w') as archive:
+            for name, target in (('a/b/link', 'd/../../..'), ('a/b/d', '.')):
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                archive.addfile(info)
+        extracted = self.root / 'extracted-tar-deferred'
+        with tarfile.open(tar_path) as archive:
+            try:
+                assets.extract_tar(archive, extracted)
+            except (ValueError, tarfile.TarError):
+                pass  # Refused by the stream checks or the final sweep; either is fine.
+        link = extracted / 'a/b/link'
+        self.assertFalse(link.is_symlink() and not link.resolve().is_relative_to(extracted.resolve()))
+
     def test_tar_extracts_valid_internal_relative_symlink(self):
         tar_path = self.root / 'valid.tar'
         with tarfile.open(tar_path, 'w') as archive:
@@ -523,6 +540,31 @@ main "$1"
         self.assertEqual(values['NUMBER_LIMIT'], '10')
         self.assertEqual(values['TIMELINE_CREATE'], 'no')
 
+    def test_snapper_finishes_a_template_left_by_an_interrupted_run(self):
+        template = self.root / 'template'
+        template.write_text('SUBVOLUME=""\nFSTYPE=""\nNUMBER_LIMIT="50"\n')
+        root = self.root / 'root-config'
+        root.write_text(template.read_text())  # Copied, then the run stopped.
+        snapper_config.configure(root, self.root / 'defaults', templates=(str(template),))
+        values = snapper_config.read_assignments(root.read_text())
+        self.assertEqual(values['SUBVOLUME'], '/')
+        self.assertEqual(values['NUMBER_LIMIT'], '10')
+        # A config someone edited is still theirs: it isn't re-initialized.
+        root.write_text('SUBVOLUME="/"\nNUMBER_LIMIT="42"\n')
+        snapper_config.configure(root, self.root / 'defaults', templates=(str(template),))
+        self.assertEqual(snapper_config.read_assignments(root.read_text())['NUMBER_LIMIT'], '42')
+
+    def test_snapper_check_reports_drift_without_writing(self):
+        root = self.root / 'root-config'
+        root.write_text('SUBVOLUME="/"\nNUMBER_LIMIT="42"\n')
+        defaults = self.root / 'defaults'
+        self.assertTrue(snapper_config.configure(root, defaults, dry_run=True))
+        self.assertEqual(root.read_text(), 'SUBVOLUME="/"\nNUMBER_LIMIT="42"\n')
+        self.assertFalse(defaults.exists())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if 'pop-setup' in p.name), [])
+        snapper_config.configure(root, defaults)
+        self.assertFalse(snapper_config.configure(root, defaults, dry_run=True))
+
     def test_snapper_rejects_incorrect_mounted_root(self):
         result = self.bash('findmnt() { if [[ $3 == FSTYPE ]]; then printf btrfs; else printf /@/nested; fi; }; verify_subvolumes',
                            script='preboot/setup_btrfs_snapper.sh')
@@ -640,13 +682,173 @@ begin_install "$1/second"
         result = self.bash('''
 lsblk() {
   if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
-  elif [[ "$*" == *"-dnro PKNAME"* ]]; then printf 'nvme0n1\\n'; fi
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then printf '/dev/nvme0n1p3 part\\n/dev/nvme0n1 disk\\n'; fi
 }
 findmnt() { printf '/dev/nvme0n1p3[/@]\\n'; }
 verify_disk_is_secondary /dev/nvme0n1
 ''', script='preboot/setup_secondary_btrfs_drive.sh')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Refusing to operate on system disk', result.stderr)
+
+    def test_secondary_btrfs_rejects_system_disk_under_luks_and_lvm(self):
+        # Pop!_OS's encrypted install: / on LVM, on LUKS, on a partition of the OS disk.
+        result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then
+    printf '/dev/mapper/data-root lvm\\n/dev/mapper/cryptdata crypt\\n/dev/nvme0n1p3 part\\n/dev/nvme0n1 disk\\n'
+  fi
+}
+findmnt() { [[ "$*" == *"--mountpoint / "* || "${@: -1}" == / ]] && printf '/dev/mapper/data-root\\n'; }
+verify_disk_is_secondary /dev/nvme0n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to operate on system disk /dev/nvme0n1 (backing /)', result.stderr)
+
+    def test_secondary_btrfs_refuses_when_the_backing_disk_is_unknown(self):
+        result = self.bash('''
+lsblk() { [[ "$*" == *"-dnro TYPE"* ]] && printf 'disk\\n'; return 0; }
+findmnt() { [[ "${@: -1}" == / ]] && printf '/dev/mapper/mystery\\n'; }
+verify_disk_is_secondary /dev/nvme1n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Can't tell which disk backs /", result.stderr)
+
+    def test_secondary_btrfs_accepts_a_separate_disk(self):
+        result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then printf '/dev/mapper/data-root lvm\\n/dev/nvme0n1 disk\\n'; fi
+}
+findmnt() { [[ "${@: -1}" == / ]] && printf '/dev/mapper/data-root\\n'; }
+verify_disk_is_secondary /dev/nvme1n1 && echo accepted
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('accepted', result.stdout)
+
+    def test_secondary_btrfs_never_installs_an_fstab_that_fails_verification(self):
+        installed = self.root / 'installed'
+        result = self.bash(f'''
+WORK_DIR=$(mktemp -d)
+blkid() {{ printf 'new-uuid\\n'; }}
+findmnt() {{ [[ "$1" == --verify ]] && {{ printf '/srv\\n   [E] wrong fs type\\n'; return 1; }}; return 0; }}
+install() {{ touch {installed}; }}
+update_fstab_and_mount /dev/nvme1n1p1 ""
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('/etc/fstab is unchanged', result.stderr)
+        self.assertFalse(installed.exists())
+
+    def test_secondary_btrfs_fstab_check_allows_only_its_own_missing_mount_points(self):
+        allowed = ('0 parse errors, 1 error, 0 warnings\n/mnt/data/.snapshots\n'
+                   '   [E] unreachable on boot required target: No such file or directory\n')
+        other = ('0 parse errors, 1 error, 0 warnings\n/srv\n'
+                 '   [E] unreachable on boot required target: No such file or directory\n')
+        for report, ok in ((allowed, True), (other, False), ('', False),
+                           ('2 parse errors, 0 errors, 0 warnings\n', False)):
+            with self.subTest(report=report):
+                result = self.bash('findmnt() { printf "%s" "$REPORT"; return 1; }\n'
+                                   'verify_rendered_fstab /dev/null && echo accepted',
+                                   script='preboot/setup_secondary_btrfs_drive.sh', env={'REPORT': report})
+                self.assertEqual('accepted' in result.stdout, ok, result.stdout + result.stderr)
+
+    def test_secondary_btrfs_format_prints_only_the_partition(self):
+        # Every command is a stub; a real block device's path is only printed (the script checks -b).
+        device = next((str(p) for p in sorted(Path('/dev').iterdir())
+                       if p.name.startswith(('loop', 'sd', 'nvme', 'vd')) and stat.S_ISBLK(p.stat().st_mode)), None)
+        if device is None:
+            self.skipTest('no block device to name')
+        result = self.bash('''
+parted() { echo "parted noise"; }
+partprobe() { echo "partprobe noise"; }
+udevadm() { echo "udevadm noise"; }
+mkfs.btrfs() { echo "btrfs-progs noise"; }
+lsblk() { printf '%s part\\n' "$DEVICE"; }
+part=$(partition_and_format_disk /dev/fake 2>/dev/null)
+printf '[%s]' "$part"
+''', script='preboot/setup_secondary_btrfs_drive.sh', env={'DEVICE': device})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'[{device}]')
+
+    def test_secondary_btrfs_refuses_an_unlistable_btrfs_root_or_unknown_root(self):
+        for btrfs_body, source in (('return 1', '/dev/nvme0n1p2'), ('return 0', '/dev/nvme0n1p2'), ('return 0', 'overlay'),
+                                   ('return 0', '')):  # '' = findmnt couldn't report the root at all.
+            with self.subTest(btrfs=btrfs_body, source=source):
+                result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then printf '/dev/nvme0n1p2 part\\n/dev/nvme0n1 disk\\n'; fi
+}
+findmnt() {
+  [[ "${@: -1}" == / ]] || return 1
+  if [[ "$*" == *FSTYPE* ]]; then echo btrfs; else [[ -n $ROOT_SOURCE ]] || return 1; echo "$ROOT_SOURCE"; fi
+}
+btrfs() { BTRFS_BODY; }
+verify_disk_is_secondary /dev/nvme1n1
+'''.replace('BTRFS_BODY', btrfs_body), script='preboot/setup_secondary_btrfs_drive.sh', env={'ROOT_SOURCE': source})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('refusing to risk formatting', result.stderr)
+
+    def test_secondary_btrfs_format_stops_at_the_first_failed_step(self):
+        result = self.bash('''
+parted() { return 1; }
+mkfs.btrfs() { echo MKFS-RAN >&2; }
+part=$(partition_and_format_disk /dev/fake) || echo STOPPED
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertIn('Partitioning /dev/fake failed', result.stderr)
+        self.assertNotIn('MKFS-RAN', result.stderr)
+
+    def test_secondary_btrfs_refuses_when_a_disk_lookup_fails_partway(self):
+        # The target IS the system disk; the first lsblk tree lookup works and every later
+        # one fails. The old guard looked twice and read the failed second lookup as
+        # "a different disk"; it must refuse.
+        result = self.bash('''
+count_file=$(mktemp)
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n'; return 0; fi
+  local n; n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$count_file"
+  (( n == 1 )) && { printf '/dev/nvme0n1p2 part\\n/dev/nvme0n1 disk\\n'; return 0; }
+  return 1
+}
+findmnt() {
+  [[ "${@: -1}" == / ]] || return 1
+  if [[ "$*" == *FSTYPE* ]]; then echo ext4; else echo /dev/nvme0n1p2; fi
+}
+verify_disk_is_secondary /dev/nvme0n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to operate on system disk /dev/nvme0n1', result.stderr)
+
+    def test_secondary_btrfs_refuses_a_symlinked_downloads_on_a_reused_pool(self):
+        pool = self.root / 'pool'
+        pool.mkdir()
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        (pool / 'Downloads').symlink_to(elsewhere)
+        home = self.root / 'home-user'
+        (home / 'Downloads').mkdir(parents=True)
+        result = self.bash('MOUNT_DATA="$1"; configure_user_links "$2" "$(id -u)" "$(id -g)"', pool, home,
+                           script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is a symlink or not a folder', result.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_secondary_btrfs_checks_every_device_of_a_multi_device_root(self):
+        result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE /dev/nvme0n1p2"* ]]; then printf '/dev/nvme0n1p2 part\\n/dev/nvme0n1 disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE /dev/nvme1n1p1"* ]]; then printf '/dev/nvme1n1p1 part\\n/dev/nvme1n1 disk\\n'; fi
+}
+findmnt() {
+  [[ "${@: -1}" == / ]] || return 1
+  if [[ "$*" == *FSTYPE* ]]; then echo btrfs; else echo /dev/nvme0n1p2; fi
+}
+btrfs() { printf '\\tdevid    1 size 1TiB used 1GiB path /dev/nvme0n1p2\\n\\tdevid    2 size 1TiB used 1GiB path /dev/nvme1n1p1\\n'; }
+verify_disk_is_secondary /dev/nvme1n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to operate on system disk /dev/nvme1n1 (backing /)', result.stderr)
 
     def test_secondary_btrfs_requires_format_flag_for_non_btrfs_partition(self):
         result = self.bash('''
@@ -1030,7 +1232,7 @@ main "$1"
             ['udevadm', 'trigger', '--subsystem-match=usb'],
         )
         self.assertTrue(trigger_handler['become'])
-        self.assertEqual(trigger_handler['when'], "ansible_facts['service_mgr'] == 'systemd'")
+        self.assertEqual(trigger_handler['when'], ["ansible_facts['service_mgr'] == 'systemd'", "'/run/udev/control' is exists"])
 
     def test_touchpad_udev_handler_reapplies_rules_to_input_devices(self):
         # The cosmic-swipe uaccess ACL only reaches an existing touchpad on a change event for
@@ -1142,6 +1344,171 @@ main "$1"
             f"cosmic-swipe-{entry['version']}-x86_64-linux.tar.gz",
         )
 
+
+    def test_vendor_apt_repositories_supply_only_their_own_packages(self):
+        # apt.llvm.org and the KiCad PPA are left out on purpose: LLVM's libraries share
+        # names with Ubuntu's, and the KiCad PPA is meant to replace Ubuntu's kicad.
+        expected = {
+            'browsers/tasks/firefox.yml': ('packages.mozilla.org', ['firefox-devedition*']),
+            'browsers/tasks/chrome.yml': ('dl.google.com', ['google-chrome-*']),
+            'browsers/tasks/brave.yml': ('brave-browser-apt-release.s3.brave.com', ['brave-*']),
+            'system/tasks/main.yml': ('cli.github.com', ['gh']),
+            'desktop_apps/tasks/apt_apps.yml': ('packages.microsoft.com', ['code', 'code-insiders']),
+            'ai_agents/tasks/main.yml': ('downloads.claude.ai', ['claude-code']),
+        }
+
+        def tasks(items):
+            for task in items or []:
+                yield task
+                yield from tasks(task.get('block'))
+
+        for path, (origin, packages) in expected.items():
+            with self.subTest(path=path):
+                items = yaml.safe_load((REPO / 'ansible/roles' / path).read_text())
+                pins = [t['vars'] for t in tasks(items)
+                        if t.get('ansible.builtin.import_role', {}).get('name') == 'apt_origin_pin']
+                self.assertEqual([(p['apt_origin_pin_origin'], p['apt_origin_pin_packages']) for p in pins],
+                                 [(origin, packages)])
+        role = (REPO / 'ansible/roles/apt_origin_pin/tasks/main.yml').read_text()
+        self.assertIn('Pin-Priority: 500', role)
+        self.assertIn('Package: *\n      Pin: origin {{ apt_origin_pin_origin }}\n      Pin-Priority: 100', role)
+        self.assertNotIn('Package: firefox*', (REPO / 'ansible/roles/browsers/tasks/firefox.yml').read_text())
+
+    def test_vendor_apt_caches_refresh_on_key_changes_and_before_first_installs(self):
+        # (file, signing-key task, install task, package): a changed key refreshes the cache,
+        # and a missing package refreshes it first, in case an earlier run stopped after
+        # writing the source but before its cache update.
+        repos = [
+            ('system/tasks/main.yml', 'Download GitHub CLI APT signing key', 'Install GitHub CLI package', "'gh'"),
+            ('toolchains/tasks/llvm.yml', 'Download LLVM APT signing key', 'Install versioned LLVM toolchain packages',
+             'llvm_packages | first'),
+            ('browsers/tasks/firefox.yml', 'Download Mozilla APT signing key', 'Install Firefox Developer Edition',
+             "'firefox-devedition'"),
+            ('browsers/tasks/chrome.yml', 'Download Google Chrome APT signing key', 'Install Google Chrome stable',
+             "'google-chrome-stable'"),
+            ('browsers/tasks/brave.yml', 'Download Brave APT signing key', 'Install Brave', "'brave-browser'"),
+            ('desktop_apps/tasks/apt_apps.yml', 'Download VS Code APT signing key', 'Install VS Code package', "'code'"),
+            ('desktop_apps/tasks/apt_apps.yml', 'Install verified KiCad PPA signing key', 'Install KiCad package', "'kicad'"),
+            ('ai_agents/tasks/main.yml', 'Download Claude Code APT signing key', 'Install claude-code package',
+             "'claude-code'"),
+        ]
+
+        def tasks(items):
+            for task in items or []:
+                yield task
+                yield from tasks(task.get('block'))
+
+        for path, key_name, install_name, package in repos:
+            with self.subTest(path=path, install=install_name):
+                found = {t.get('name'): t for t in tasks(yaml.safe_load((REPO / 'ansible/roles' / path).read_text()))}
+                self.assertIn('APT cache', found[key_name].get('notify', ''))
+                update = found[install_name]['ansible.builtin.apt']['update_cache']
+                self.assertIn(package, update)
+                self.assertIn('not in (workstation_installed_packages', update)
+        play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
+        names = [t['name'] for t in play['pre_tasks']]
+        # Legacy sources go before anything reads the APT cache; installed packages come from dpkg.
+        self.assertLess(names.index('Remove legacy APT sources whose replacement serves them, before anything reads the APT cache'),
+                        names.index('Read installed packages'))
+        # Removed only when the replacement serves it: until then it may be the app's only source.
+        cleanup = next(t for t in play['pre_tasks'] if t['name'].startswith('Remove legacy APT sources'))
+        self.assertIn('item.rc == 0', cleanup['when'])
+        dpkg = next(t for t in play['pre_tasks'] if t['name'] == 'Read installed packages')
+        self.assertEqual(dpkg['ansible.builtin.command']['argv'][0], 'dpkg-query')
+
+    def test_user_directories_keep_their_existing_permissions(self):
+        tasks = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/tasks/main.yml').read_text())
+        task = next(t for t in tasks if t['name'] == 'Ensure workstation user directories exist')
+        self.assertEqual(task['ansible.builtin.file']['mode'], 'u=rwx')
+
+    def test_python_venvs_are_rebuilt_when_their_interpreter_is_gone(self):
+        def tasks(items):
+            for task in items or []:
+                yield task
+                yield from tasks(task.get('block'))
+
+        for path, name in (('workstation/tasks/main.yml', 'nvim-python'), ('desktop_apps/tasks/apt_apps.yml', 'kicad-python')):
+            with self.subTest(venv=name):
+                found = list(tasks(yaml.safe_load((REPO / 'ansible/roles' / path).read_text())))
+                stat = next(t for t in found if f'{name}/bin/python' in str(t.get('ansible.builtin.stat', {}).get('path', '')))
+                self.assertIs(stat['ansible.builtin.stat']['follow'], True)  # A dangling bin/python counts as missing.
+                venv = next(t for t in found if 'venv' in t.get('ansible.builtin.command', {}).get('argv', [])[1:2])
+                argv = venv['ansible.builtin.command']['argv']
+                self.assertIn('--clear', argv)
+                self.assertEqual(argv[argv.index('--python') + 1], '/usr/bin/python3')
+
+    def test_plan_reports_device_group_membership_instead_of_failing(self):
+        tasks = {t['name']: t for t in yaml.safe_load((REPO / 'ansible/roles/system/tasks/main.yml').read_text())}
+        self.assertEqual(tasks['Ensure hardware device groups exist']['register'], 'system_device_groups')
+        self.assertEqual(tasks['Add workstation user to dialout and plugdev groups']['when'],
+                         'not (ansible_check_mode and system_device_groups is changed)')
+        report = tasks['Report device group membership that would be added in check mode']
+        self.assertEqual(report['when'], ['ansible_check_mode', 'system_device_groups is changed'])
+
+    def test_stm32_check_only_mode_reports_and_changes_nothing(self):
+        archive = self.root / 'SetupSTM32CubeMX-6.99.zip'
+        archive.write_bytes(b'not really an installer')
+        home = self.root / 'home'
+        (home / 'Downloads').mkdir(parents=True)
+        result = self.bash(
+            'st_preflight() { :; }\nmain "$1"\n', archive, script='install_stm32_cube_mx.sh',
+            env={'HOME': str(home), 'ST_CHECK_ONLY': '1',
+                 'ST_INSTALLER_SHA256': hashlib.sha256(archive.read_bytes()).hexdigest()})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'Would install STM32CubeMX from {archive}', result.stdout + result.stderr)
+        self.assertFalse((home / 'STMicroelectronics').exists())
+
+    def test_stm32_finds_installers_in_a_symlinked_downloads_folder(self):
+        # The secondary-drive setup makes ~/Downloads a symlink to /mnt/data/Downloads.
+        real = self.root / 'data-downloads'
+        real.mkdir()
+        (real / 'SetupSTM32CubeMX-6.99.zip').write_bytes(b'x')
+        home = self.root / 'home'
+        home.mkdir()
+        (home / 'Downloads').symlink_to(real)
+        result = self.bash('cd "$HOME"; find_archive "" "SetupSTM32CubeMX-*.zip"', script='common.sh',
+                           env={'HOME': str(home), 'ST_DOWNLOAD_DIR': str(self.root / 'none')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(real / 'SetupSTM32CubeMX-6.99.zip'))
+
+    def test_stm32_installs_from_a_verified_private_copy(self):
+        archive = self.root / 'SetupSTM32CubeMX-6.99.zip'
+        archive.write_bytes(b'verified bytes')
+        result = self.bash(
+            'start_workspace staging-test\n'
+            'VERIFIED_ARCHIVE_SHA256=$(sha256sum "$1" | cut -d" " -f1)\n'
+            'staged=$(stage_installer "$1")\n'
+            'printf swapped > "$1"\n'      # The original changes after verification...
+            'cat "$staged"\n'              # ...but the install reads the private copy.
+            '[[ $staged == "$WORK_DIR"/* ]]\n', archive, script='common.sh')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'verified bytes')
+
+    def test_ci_container_harness_refuses_to_run_on_a_real_machine(self):
+        # Never executed for real here: stop before any change, since this host has no container marker.
+        if Path('/.dockerenv').exists() or Path('/run/.containerenv').exists():
+            self.skipTest('running inside a container')
+        result = subprocess.run(['bash', str(REPO / 'scripts/ci_container_test.sh'), str(REPO)],
+                                capture_output=True, text=True, env=dict(os.environ, PATH='/usr/bin:/bin'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Refusing to run outside a disposable container', result.stderr)
+
+    def test_apt_upgrade_runs_after_every_role(self):
+        play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
+        upgrade = play['post_tasks'][0]
+        self.assertEqual(upgrade['name'], 'Apply safe APT package upgrades')
+        self.assertEqual(upgrade['ansible.builtin.apt'], {'upgrade': 'safe'})
+        self.assertIn('system', upgrade['tags'])
+        system = (REPO / 'ansible/roles/system/tasks/main.yml').read_text()
+        self.assertNotIn('upgrade: safe', system)
+
+    def test_udev_handlers_run_only_when_udevd_is_running(self):
+        # A container can look like systemd without udevd; reloading there fails the play.
+        for path in (REPO / 'ansible/roles').glob('*/handlers/main.yml'):
+            for handler in yaml.safe_load(path.read_text()) or []:
+                if 'udevadm' in str(handler.get('ansible.builtin.command', {})):
+                    with self.subTest(handler=handler['name']):
+                        self.assertIn("'/run/udev/control' is exists", handler['when'])
 
 if __name__ == '__main__':
     unittest.main()

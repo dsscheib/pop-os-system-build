@@ -24,6 +24,7 @@
         group: root
         mode: "0644"
       become: true
+      notify: Update desktop_apps APT cache
 
     - name: Remove legacy VS Code APT source list
       ansible.builtin.file:
@@ -48,6 +49,16 @@
       become: true
       notify: Update desktop_apps APT cache
 
+    - name: Limit the vscode APT repository to its own packages
+      ansible.builtin.import_role:
+        name: apt_origin_pin
+      vars:
+        apt_origin_pin_name: pop-vscode
+        apt_origin_pin_origin: packages.microsoft.com
+        apt_origin_pin_packages:
+          - code
+          - code-insiders
+
     - name: Flush desktop_apps handlers before installing VS Code
       ansible.builtin.meta: flush_handlers
 
@@ -58,6 +69,8 @@
 
     - name: Install VS Code package
       ansible.builtin.apt:
+        # A source written by an interrupted run never got its package list: refresh first.
+        update_cache: "{{ 'code' not in (workstation_installed_packages | default([])) }}"
         name: code
         state: present
       become: true
@@ -117,6 +130,7 @@
             owner: root
             group: root
             mode: "0644"
+          notify: Update desktop_apps APT cache
       always:
         - name: Remove temporary KiCad PPA signing key workspace
           ansible.builtin.file:
@@ -174,6 +188,8 @@
 
     - name: Install KiCad package
       ansible.builtin.apt:
+        # A source written by an interrupted run never got its package list: refresh first.
+        update_cache: "{{ 'kicad' not in (workstation_installed_packages | default([])) }}"
         name: kicad
         state: present
       become: true
@@ -185,7 +201,7 @@
           - which
           - uv
       environment:
-        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+        PATH: "{{ workstation_path }}"
       register: desktop_apps_uv_which
       changed_when: false
       check_mode: false
@@ -199,6 +215,9 @@
     - name: Check kicad-python venv python executable
       ansible.builtin.stat:
         path: "{{ workstation_home }}/.local/share/kicad-python/bin/python"
+        # Follow the link: after a Python upgrade bin/python can point at nothing,
+        # and that venv must be rebuilt, not reused.
+        follow: true
       register: desktop_apps_kicad_venv_stat
       when: desktop_apps_uv_which.rc == 0
 
@@ -241,6 +260,9 @@
             argv:
               - "{{ desktop_apps_uv_which.stdout | trim }}"
               - venv
+              - --clear
+              - --python
+              - /usr/bin/python3
               - "{{ workstation_home }}/.local/share/kicad-python"
           changed_when: true
           when: not desktop_apps_kicad_venv_stat.stat.exists

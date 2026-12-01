@@ -38,12 +38,12 @@ dotfiles/
 │   └── _django
 ├── dot_gitconfig.tmpl                                   # Git identity + gh credential helper last
 ├── dot_gemini/antigravity-cli/
-│   └── executable_modify_settings.json                  # Merges destructive-git ask rules without clobbering hooks
+│   └── modify_private_settings.json                     # Merges destructive-git ask rules without clobbering hooks
 ├── dot_claude/
-│   ├── executable_modify_settings.json                  # Merges personal preferences while keeping Herdr hooks
+│   ├── modify_private_settings.json                     # Merges personal preferences while keeping Herdr hooks
 │   └── CLAUDE.md                                        # Folded from dotfiles-private (plaintext in private repo)
 ├── dot_codex/
-│   └── executable_modify_config.toml                    # Merges personal settings while keeping Herdr hooks
+│   └── modify_private_config.toml                       # Merges personal settings while keeping Herdr hooks
 ├── run_onchange_after_mise-install.sh.tmpl              # Runs `mise install --yes` when mise config/lock changes
 └── run_onchange_after_systemd-user-reload.sh.tmpl       # Runs `systemctl --user daemon-reload` when units change
 ```
@@ -186,9 +186,9 @@ fi
 
 ## 5. `modify_` Scripts for Agent Settings (Never Clobber Herdr Hooks)
 
-Chezmoi pipes the **current file on disk** into `stdin` of `executable_modify_*` and writes `stdout` atomically back.
+Chezmoi pipes the **current file on disk** into `stdin` of a `modify_` script and writes its `stdout` atomically back. `modify_` must come first in the source name (`private_` after it sets the target's 0600 mode); the script runs because its source file is executable in git (`chmod +x`), not because of an `executable_` prefix, which would instead create a target literally named `modify_…`.
 
-### Antigravity CLI Guardrails (`dot_gemini/antigravity-cli/executable_modify_settings.json`)
+### Antigravity CLI Guardrails (`dot_gemini/antigravity-cli/modify_private_settings.json`)
 
 Replaces `scripts/antigravity_permissions.py`:
 
@@ -219,7 +219,7 @@ for rule in ASK_RULES:
 sys.stdout.write(json.dumps(settings, indent=2) + "\n")
 ```
 
-Use the same `modify_` pattern for `dot_claude/executable_modify_settings.json` (JSON) and `dot_codex/executable_modify_config.toml` (using stdlib `tomllib` to read and merging only your personal keys while preserving `[hooks]` / `herdr` entries). Note that `scripts/antigravity_permissions.py` remains in `pop-os-system-build`'s `ai_agents` role so a fresh machine has destructive-git guardrails on Day-1 before `mise run auth` applies private dotfiles, and Chezmoi's `modify_settings.json` merges the same rules idempotently afterwards.
+Use the same `modify_` pattern for `dot_claude/modify_private_settings.json` (JSON) and `dot_codex/modify_private_config.toml` (using stdlib `tomllib` to read and merging only your personal keys while preserving `[hooks]` / `herdr` entries). Note that `scripts/antigravity_permissions.py` remains in `pop-os-system-build`'s `ai_agents` role so a fresh machine has destructive-git guardrails on Day-1 before `mise run auth` applies private dotfiles, and Chezmoi's `modify_settings.json` merges the same rules idempotently afterwards.
 
 ---
 

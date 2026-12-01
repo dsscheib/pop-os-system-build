@@ -10,12 +10,24 @@ Targets built by a modify_ script are the exception: chezmoi reruns the script
 on the file as it is now, without asking, so they are left out.
 
 With --explain, print a message instead that shows what changed in each file
-(from `chezmoi diff`) and the two commands that settle it.
+(from `chezmoi diff`) and the two commands that settle it. With --skip-captured,
+leave out files that chezmoi_capture.py copies into the dotfiles before apply
+runs (AI memories, Mise lockfiles): check mode reports what apply would do, and
+apply captures those first.
 """
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# A diff line that names or contains a credential is masked: the message lands in
+# terminal scrollback, and a local edit can add a token to any dotfile.
+SECRET_LINE = re.compile(
+    r'(?i)(token|secret|passw(or)?d|passphrase|api[_-]?key|private[_-]?key|credential|bearer|authorization)'
+    r'|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}')
 
 
 def conflicts(status_text):
@@ -48,6 +60,28 @@ DIFF_HEADERS = ('diff --git', 'index ', '--- ', '+++ ', 'old mode', 'new mode', 
                 'deleted file mode', 'similarity', 'rename ')
 
 
+_CAPTURE_PLAN = None
+
+
+def captured(path, plan=None):
+    """Whether chezmoi_capture.py would copy (or forget) ~/`path` before apply.
+
+    Asks the capture script for the paths it would actually handle, not just
+    whether `path` is in a capture area: a permissions-only change to a memory
+    folder, for example, is in the area but isn't captured, so apply still stops.
+    """
+    global _CAPTURE_PLAN
+    home = Path(os.environ['HOME'])
+    if plan is None:
+        if _CAPTURE_PLAN is None:
+            import chezmoi_capture
+            add, forget, _, _ = chezmoi_capture.plan(home)
+            _CAPTURE_PLAN = [Path(p) for p in add + forget]
+        plan = _CAPTURE_PLAN
+    target = home / path
+    return any(target == p or target.is_relative_to(p) for p in plan)
+
+
 def chezmoi_diff(path):
     """What `chezmoi apply` would change in ~/`path`, or None if chezmoi can't say."""
     result = subprocess.run(['chezmoi', 'diff', '--no-pager', '--color', 'false',
@@ -56,13 +90,40 @@ def chezmoi_diff(path):
     return result.stdout if result.returncode == 0 else None
 
 
-def describe(path, diff_text, source):
+def world_readable(path):
+    """Whether ~/`path` on disk is readable by every account (so printing it reveals nothing new).
+
+    The file must be readable by others, and every folder above it searchable by
+    others: a 0644 file in a 0700 folder is private too.
+    """
+    target = Path(os.environ['HOME']) / path
+    try:
+        if not os.stat(target).st_mode & 0o004:
+            return False
+        return all(os.stat(folder).st_mode & 0o001 for folder in target.parents)
+    except OSError:
+        return False
+
+
+def describe(path, diff_text, source, readable=None):
     """Lines describing one changed file: what changed, and the two ways out."""
     target = f'~/{path}'
     lines = [target]
-    if 'encrypted_' in source:
-        # Never print decrypted secrets.
+    readable = world_readable(path) if readable is None else readable
+    # Contents are shown only for plain, world-readable dotfiles: anything else may hold
+    # a secret that no pattern can recognize, and this message lands in scrollback.
+    if not source:
+        lines.append(f"  (Couldn't tell how your dotfiles build it, so not shown here. See it with: chezmoi diff {target})")
+    elif 'encrypted_' in source:
         lines.append(f'  (Encrypted in your dotfiles, so not shown here. See it with: chezmoi diff {target})')
+    elif 'private_' in source or not readable:
+        # Judged by the dotfiles source and by the file on disk: a file only you can read
+        # may hold a secret no pattern recognizes.
+        lines.append(f'  (A private file, so not shown here. See it with: chezmoi diff {target})')
+    elif source.endswith('.tmpl'):
+        # Templates often pull secrets from a password manager or Chezmoi data.
+        lines.append(f'  (Built from a template that may hold secrets, so not shown here. '
+                     f'See it with: chezmoi diff {target})')
     elif diff_text is None:
         lines.append(f"  (Couldn't show the difference. See it with: chezmoi diff {target})")
     else:
@@ -70,7 +131,12 @@ def describe(path, diff_text, source):
         for line in diff_text.splitlines():
             if line.startswith(DIFF_HEADERS):
                 continue
-            body.append('  ...' if line.startswith('@@') else f'  {line}')
+            if line.startswith('@@'):
+                body.append('  ...')
+            elif SECRET_LINE.search(line):
+                body.append(f'  {line[:1]}(line hidden: it looks like it holds a secret)')
+            else:
+                body.append(f'  {line}')
         if not any(line.strip() not in ('', '...') for line in body):
             lines.append('  (Only its permissions differ.)')
         else:
@@ -82,7 +148,7 @@ def describe(path, diff_text, source):
     return lines
 
 
-def explain(paths, diff=None, lookup=None):
+def explain(paths, diff=None, lookup=None, readable=None):
     """A message that shows what changed in each file and how to settle it."""
     diff = diff or chezmoi_diff
     lookup = lookup or source_name
@@ -91,7 +157,7 @@ def explain(paths, diff=None, lookup=None):
              "In each difference below, '-' lines are in the file now and would be removed, "
              "and '+' lines would be added.", '']
     for path in paths:
-        lines.extend(describe(path, diff(path), lookup(path)))
+        lines.extend(describe(path, diff(path), lookup(path), readable=readable(path) if readable else None))
         lines.append('')
     lines.append('Usually a program (often an installer) added something you already have in '
                  'your dotfiles, so dropping the local change is right. If you made the change on '
@@ -101,10 +167,12 @@ def explain(paths, diff=None, lookup=None):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if args not in ([], ['--explain']):
-        raise SystemExit('Usage: chezmoi status | chezmoi_conflicts.py [--explain]')
+    if any(a not in ('--explain', '--skip-captured') for a in args):
+        raise SystemExit('Usage: chezmoi status | chezmoi_conflicts.py [--explain] [--skip-captured]')
     paths = prompting(conflicts(sys.stdin.read()))
-    if args:
+    if '--skip-captured' in args:
+        paths = [path for path in paths if not captured(path)]
+    if '--explain' in args:
         if paths:
             print(explain(paths))
         return 0

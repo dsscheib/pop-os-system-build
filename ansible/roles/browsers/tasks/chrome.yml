@@ -28,6 +28,7 @@
     group: root
     mode: "0644"
   become: true
+  notify: Update browsers APT cache
 
 - name: Remove legacy and Chrome-managed APT source files
   ansible.builtin.file:
@@ -55,6 +56,15 @@
   become: true
   notify: Update browsers APT cache
 
+- name: Limit the google-chrome APT repository to its own packages
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: pop-google-chrome
+    apt_origin_pin_origin: dl.google.com
+    apt_origin_pin_packages:
+      - google-chrome-*
+
 - name: Flush browsers handlers before installing Google Chrome
   ansible.builtin.meta: flush_handlers
 
@@ -65,6 +75,8 @@
 
 - name: Install Google Chrome stable
   ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'google-chrome-stable' not in (workstation_installed_packages | default([])) }}"
     name: google-chrome-stable
     state: present
   become: true

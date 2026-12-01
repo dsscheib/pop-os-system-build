@@ -27,6 +27,9 @@ class SyncStatusTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, dict(IDENTITY, HOME=str(self.root / 'home')))
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Inherited GIT_DIR, GIT_INDEX_FILE and the like would point git elsewhere.
+        for key in [k for k in os.environ if k.startswith('GIT_') and k not in IDENTITY]:
+            del os.environ[key]
 
     def git(self, cwd, *args):
         return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
@@ -104,7 +107,6 @@ class SyncStatusTests(unittest.TestCase):
     def run_sync(self, source, answers, update_ok=True):
         out = io.StringIO()
         with mock.patch.object(sync_status, 'dotfiles_source', return_value=source), \
-                mock.patch.object(sync_status, 'committable', return_value=['dot_claude', 'dot_config/mise/config.toml']), \
                 mock.patch.object(sync_status, 'interactive', return_value=True), \
                 mock.patch.object(sync_status, 'chezmoi_update', return_value=update_ok) as update, \
                 mock.patch('builtins.input', side_effect=answers), redirect_stdout(out), \
@@ -114,20 +116,22 @@ class SyncStatusTests(unittest.TestCase):
 
     def test_sync_commits_and_pushes_only_captured_files(self):
         mine, _ = self.clones()
-        (mine / 'dot_claude/memory').mkdir(parents=True)
-        (mine / 'dot_claude/memory/note.md').write_text('remember')
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('remember')
         (mine / 'dot_config/mise').mkdir(parents=True)
         (mine / 'dot_config/mise/config.toml').write_text('[tools]')
         (mine / 'dot_config/mise/private_secrets.toml').write_text('TOKEN=1')
         (mine / 'stray-secret.env').write_text('TOKEN=1')
-        code, _, out = self.run_sync(mine, ['y'])
+        self.git(mine, 'add', 'stray-secret.env')  # Staged earlier for something else.
+        code, _, out = self.run_sync(mine, ['y', 'y'])
         self.assertEqual(code, 0)
-        self.assertIn('Committed and pushed.', out)
+        self.assertIn('Committed.', out)
+        self.assertIn('Pushed.', out)
         pushed = self.git(self.root / 'remote.git', 'log', '-1', '--name-only', '--format=')
-        self.assertEqual(pushed.split(), ['dot_claude/memory/note.md', 'dot_config/mise/config.toml'])
+        self.assertEqual(sorted(pushed.split()), ['dot_claude/private_projects/-home-me-repo/memory/note.md', 'dot_config/mise/config.toml'])
         self.assertIn('stray-secret.env', out)  # Reported, never committed.
         self.assertEqual(self.git(mine, 'status', '--porcelain', '--untracked-files=all').split('\n')[:2],
-                         ['?? dot_config/mise/private_secrets.toml', '?? stray-secret.env'])
+                         ['A  stray-secret.env', '?? dot_config/mise/private_secrets.toml'])
 
     def test_file_lists_are_one_per_line(self):
         paths = [f'dir/file{n}' for n in range(12)]
@@ -136,13 +140,44 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(len(lines), 11)
         self.assertEqual(lines[-1], '        ...and 2 more')
 
+    def test_only_files_capture_handles_are_committed_not_everything_in_the_folder(self):
+        mine, _ = self.clones()
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('x')
+        (mine / 'dot_claude/private_projects/-home-me-repo/session.jsonl').write_text('transcript')
+        code, _, out = self.run_sync(mine, ['y', 'n'])
+        self.assertEqual(code, 0)
+        committed = self.git(mine, 'show', '--name-only', '--format=', 'HEAD').split()
+        self.assertEqual(committed, ['dot_claude/private_projects/-home-me-repo/memory/note.md'])
+        self.assertIn('session.jsonl', out.split('left for you')[-1])
+
+    def test_scripts_templates_and_encrypted_files_are_never_treated_as_captures(self):
+        mem = 'dot_claude/private_projects/-home-me-repo/memory'
+        is_committable = sync_status.chezmoi_capture.is_committable
+        self.assertTrue(is_committable(f'{mem}/note.md'))
+        self.assertTrue(is_committable(f'{mem}/literal_run_tests.md'))  # A memory file named run_tests.md.
+        self.assertTrue(is_committable('dot_config/mise/private_mise.lock'))
+        for path in ('dot_config/mise/config.toml.age', 'dot_config/mise/encrypted_config.toml',
+                     'dot_config/mise/config.toml.tmpl', f'{mem}/run_onchange_note.sh', f'{mem}/modify_note.md'):
+            with self.subTest(path=path):
+                self.assertFalse(is_committable(path))
+
+    def test_source_names_map_to_their_targets(self):
+        cases = {'dot_claude/private_projects/-home-me-repo/memory/MEMORY.md': '.claude/projects/-home-me-repo/memory/MEMORY.md',
+                 'dot_config/mise/private_mise.lock': '.config/mise/mise.lock',
+                 'dot_config/rclone/encrypted_private_gdrive-oauth.env.age': '.config/rclone/gdrive-oauth.env',
+                 'exact_dot_codex/memories/a.md': '.codex/memories/a.md'}
+        for source, target in cases.items():
+            self.assertEqual(sync_status.chezmoi_capture.source_to_target(source), target)
+
     def test_sync_declined_prints_the_commands(self):
         mine, _ = self.clones()
-        (mine / 'dot_claude').mkdir()
-        (mine / 'dot_claude/note.md').write_text('remember')
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('remember')
         code, _, out = self.run_sync(mine, ['n'])
         self.assertEqual(code, 0)
-        self.assertIn('chezmoi git -- add dot_claude', out)
+        # The hint names the exact files, not the whole folder.
+        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude/private_projects/-home-me-repo/memory/note.md", out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
 
     def test_sync_pulls_first_when_behind(self):
@@ -155,11 +190,86 @@ class SyncStatusTests(unittest.TestCase):
         code, updated, _ = self.run_sync(mine, ['y'], update_ok=False)
         self.assertEqual((code, updated), (1, True))
 
+    def test_sync_lists_every_outgoing_commit_before_pushing(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'older unpushed work')
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('remember')
+        code, _, out = self.run_sync(mine, ['y', 'n'])
+        self.assertEqual(code, 0)
+        self.assertIn('older unpushed work', out)
+        self.assertIn('Capture agent memories', out)
+        self.assertIn('Push them with: chezmoi git -- push', out)
+        self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '2\n')
+
+    def test_approval_lists_are_never_cut_short(self):
+        mine, _ = self.clones()
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
+        for n in range(15):
+            (mine / f'dot_claude/private_projects/-home-me-repo/memory/note{n:02}.md').write_text('x')
+        code, _, out = self.run_sync(mine, ['n'])
+        self.assertEqual(code, 0)
+        self.assertEqual(sum(f'dot_claude/private_projects/-home-me-repo/memory/note{n:02}.md' in out.split('Commit when ready')[0] for n in range(15)), 15)
+        self.assertNotIn('more', out.split('Commit when ready')[0])
+
+    def test_no_upstream_means_no_push_offer(self):
+        mine, _ = self.clones()
+        self.git(mine, 'switch', '-q', '-c', 'local-only')
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
+        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('x')
+        code, _, out = self.run_sync(mine, ['y'])  # Only "Commit them?" is asked.
+        self.assertEqual(code, 0)
+        self.assertIn("doesn't track a GitHub branch", out)
+        self.assertNotIn('Push these commits?', out)
+
+    def test_a_commit_made_while_the_push_question_is_open_is_not_pushed(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'listed')
+
+        def answer(question):
+            self.commit(mine, 'made in another terminal')
+            return 'y'
+
+        out = io.StringIO()
+        with mock.patch.object(sync_status, 'dotfiles_source', return_value=mine), \
+                mock.patch.object(sync_status, 'interactive', return_value=True), \
+                mock.patch('builtins.input', side_effect=answer), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(sync_status.sync_dotfiles(ask=True), 0)
+        pushed = self.git(self.root / 'remote.git', 'log', '--format=%s', 'main')
+        self.assertIn('listed', pushed)
+        self.assertNotIn('made in another terminal', pushed)
+
+    def test_no_push_offer_without_a_fresh_view_of_github(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'ours')
+        shutil.rmtree(self.root / 'remote.git')
+        code, _, out = self.run_sync(mine, [])  # No question is asked.
+        self.assertEqual(code, 0)
+        self.assertIn("Couldn't check GitHub, so nothing was pushed", out)
+
+    def test_the_push_fails_if_github_moved_after_the_list_was_made(self):
+        mine, other = self.clones()
+        self.commit(mine, 'ours')
+
+        def answer(question):
+            self.commit(other, 'pushed elsewhere meanwhile')
+            self.git(other, 'push', '-q')
+            return 'y'
+
+        with mock.patch.object(sync_status, 'dotfiles_source', return_value=mine), \
+                mock.patch.object(sync_status, 'interactive', return_value=True), \
+                mock.patch('builtins.input', side_effect=answer), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(sync_status.sync_dotfiles(ask=True), 1)
+        self.assertIn('pushed elsewhere meanwhile', self.git(self.root / 'remote.git', 'log', '--format=%s', 'main'))
+        self.assertNotIn('ours', self.git(self.root / 'remote.git', 'log', '--format=%s', 'main').split())
+
     def test_sync_offers_to_push_unpushed_commits(self):
         mine, _ = self.clones()
         self.commit(mine, 'ours')
         code, _, out = self.run_sync(mine, ['y'])
         self.assertEqual(code, 0)
+        self.assertIn('ours', out)
         self.assertIn('Pushed.', out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '0\n')
 

@@ -4,6 +4,10 @@
   connection: local
   become: false
   gather_facts: true
+  # Facts stay in memory (ansible.cfg), and the environment isn't gathered at all.
+  gather_subset:
+    - all
+    - "!env"
 
   pre_tasks:
     - name: Verify supported OS, architecture, and non-root execution
@@ -18,6 +22,120 @@
           as your desktop user (not root).
       tags:
         - always
+
+    - name: Verify the Btrfs layout Snapper needs, before anything changes
+      ansible.builtin.include_role:
+        name: snapper
+        tasks_from: layout.yml
+        apply:
+          tags:
+            - always
+      # Only when the snapper role will run: not with --skip-tags snapper, and not for
+      # `mise run role <other>` (its tasks are tagged, so --tags must select them).
+      when:
+        - enable_snapper | bool
+        - "'snapper' not in ansible_skip_tags"
+        - "'all' in ansible_run_tags or 'snapper' in ansible_run_tags or 'tagged' in ansible_run_tags"
+      tags:
+        - always
+
+    - name: Check which legacy APT sources already have their replacement
+      ansible.builtin.stat:
+        path: "{{ item.replacement }}"
+        get_checksum: false
+      loop: "{{ legacy_apt_sources }}"
+      register: playbook_legacy_apt_replacements
+      tags:
+        - always
+
+    - name: Compare legacy APT sources with their replacements
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ repo_root }}/scripts/apt_source_equivalent.py"
+          - "{{ item.item.legacy }}"
+          - "{{ item.item.replacement }}"
+      loop: "{{ playbook_legacy_apt_replacements.results }}"
+      loop_control:
+        label: "{{ item.item.legacy }}"
+      register: playbook_legacy_apt_compare
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when:
+        - item.stat.exists
+        - item.item.legacy is exists
+      tags:
+        - always
+
+    # Removed only when its role is in this run (`mise run role completions` touches no
+    # sources) and the replacement serves every one of its entries (same URI, suite
+    # and components, enabled and signed), so APT loses nothing.
+    - name: Remove legacy APT sources whose replacement serves them, before anything reads the APT cache
+      ansible.builtin.file:
+        path: "{{ item.item.item.legacy }}"
+        state: absent
+      loop: "{{ playbook_legacy_apt_compare.results }}"
+      loop_control:
+        label: "{{ item.item.item.legacy }}"
+      when:
+        - not (item.skipped | default(false))
+        - item.rc == 0
+        - "'all' in ansible_run_tags or (item.item.item.tags | intersect(ansible_run_tags)) | length > 0"
+        - (item.item.item.tags | intersect(ansible_skip_tags)) | length == 0
+      become: true
+      tags:
+        - always
+
+    # In check mode that removal is only simulated, so APT tasks later in this preview
+    # still read both files and may fail on the duplicate; a real run removes it first.
+    - name: Report duplicate APT sources that a real run removes before APT reads them
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.item.item.legacy }} duplicates {{ item.item.item.replacement }}. A real run removes it
+          first; this preview's APT steps still see both and may fail on the duplicate.
+      loop: "{{ playbook_legacy_apt_compare.results }}"
+      loop_control:
+        label: "{{ item.item.item.legacy }}"
+      when:
+        - ansible_check_mode
+        - not (item.skipped | default(false))
+        - item.rc == 0
+        - "'all' in ansible_run_tags or (item.item.item.tags | intersect(ansible_run_tags)) | length > 0"
+        - (item.item.item.tags | intersect(ansible_skip_tags)) | length == 0
+      tags:
+        - always
+
+    # Earlier versions cached facts here, including the whole shell environment.
+    - name: Remove the old on-disk Ansible fact cache
+      ansible.builtin.file:
+        path: "{{ workstation_home }}/.cache/pop-workstation-ansible-facts"
+        state: absent
+      tags:
+        - always
+
+    # Vendor installs refresh the APT cache first when their package is missing, so a
+    # repository added by an interrupted run still gets its package list. Read from
+    # dpkg's status, not the APT cache, which a broken source would make unreadable.
+    - name: Read installed packages
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - "-f=${db:Status-Abbrev} ${Package}\n"
+      register: playbook_dpkg_packages
+      changed_when: false
+      check_mode: false
+      tags:
+        - always
+
+    - name: Record installed packages (installed or held)
+      ansible.builtin.set_fact:
+        workstation_installed_packages: >-
+          {{ playbook_dpkg_packages.stdout_lines | select('match', '^[ih]i ') | map('split') | map('last') | list }}
+      tags:
+        - always
+
 
   roles:
     - role: system
@@ -53,6 +171,17 @@
         - stm32
 
   post_tasks:
+    # Last, not in the system role: by now the Snapper APT hook is installed (so the
+    # upgrade gets a before/after snapshot) and the vendor roles have repaired their
+    # sources (so a stale one can't stop it).
+    - name: Apply safe APT package upgrades
+      ansible.builtin.apt:
+        upgrade: safe
+      become: true
+      when: system_apt_upgrade | bool
+      tags:
+        - system
+
     - name: Generate dynamic shell completions for installed CLIs
       ansible.builtin.include_tasks: tasks/completions.yml
       tags:
@@ -66,7 +195,7 @@
           - which
           - herdr
       environment:
-        PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+        PATH: "{{ workstation_path }}"
       register: playbook_herdr_which
       check_mode: false
       changed_when: false
@@ -79,7 +208,6 @@
     - name: Sync Herdr agent skills and integrations
       when:
         - playbook_herdr_which.rc == 0
-        - not ansible_check_mode
       tags:
         - ai_agents
         - herdr
@@ -91,9 +219,11 @@
               - "{{ playbook_herdr_which.stdout | trim }}"
               - --skill
           environment:
-            PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+            PATH: "{{ workstation_path }}"
           register: playbook_herdr_skill
           changed_when: false
+          # Read-only: run it in plan too, so the copy below can report a real diff.
+          check_mode: false
 
         - name: Ensure Herdr skill directories exist
           ansible.builtin.file:
@@ -108,6 +238,7 @@
             dest: "{{ item }}/herdr/SKILL.md"
             mode: "0644"
           loop: "{{ herdr_skill_dirs }}"
+          when: not ansible_check_mode or (item ~ '/herdr') is directory
 
         - name: Check Herdr configuration file presence
           ansible.builtin.stat:
@@ -124,9 +255,10 @@
                   - config
                   - check
               environment:
-                PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+                PATH: "{{ workstation_path }}"
               register: playbook_herdr_config_check
               changed_when: false
+              check_mode: false
           rescue:
             - name: Warn when Herdr configuration validation failed
               ansible.builtin.debug:
@@ -144,7 +276,7 @@
               - which
               - "{{ item.cli }}"
           environment:
-            PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+            PATH: "{{ workstation_path }}"
           loop: "{{ herdr_agent_integrations }}"
           register: playbook_agent_clis
           check_mode: false
@@ -159,12 +291,14 @@
               - install
               - "{{ item.item.target }}"
           environment:
-            PATH: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/share/mise/shims:{{ ansible_facts['env'].PATH | default('/usr/bin:/bin') }}"
+            PATH: "{{ workstation_path }}"
           loop: "{{ playbook_agent_clis.results }}"
           register: playbook_herdr_integrations
           changed_when: false
           failed_when: false
-          when: item.rc == 0
+          when:
+            - item.rc == 0
+            - not ansible_check_mode
 
         - name: Warn when Herdr agent integration install failed
           ansible.builtin.debug:

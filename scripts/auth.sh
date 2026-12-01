@@ -37,6 +37,18 @@ if isinstance(val, str):
 PY
 }
 
+# Print a value from ansible/group_vars/all/00-defaults.yml.
+default_var() {
+  python3 - "$REPO_ROOT/ansible/group_vars/all/00-defaults.yml" "$1" <<'PY'
+import sys
+import yaml
+
+val = (yaml.safe_load(open(sys.argv[1], encoding='utf-8').read()) or {}).get(sys.argv[2], '')
+if isinstance(val, str):
+    print(val)
+PY
+}
+
 auth_github() {
   if ! command -v gh >/dev/null; then
     log_warn "GitHub CLI (gh) is not installed; skipping GitHub sign-in."
@@ -66,17 +78,24 @@ github_token() {
 auth_chezmoi() {
   local -a chezmoi_cmd
   # Chezmoi's install hook runs `mise install`, which calls the GitHub API for
-  # many tools; anonymous calls are limited to 60 an hour. Export the GitHub
-  # CLI token for this function only (environment, never argv).
+  # many tools; anonymous calls are limited to 60 an hour. Pass the GitHub CLI
+  # token as MISE_GITHUB_TOKEN, which only Mise reads (git, gh, npm and other
+  # tools in Chezmoi's hooks don't), for this function only (environment, never
+  # argv). The private clone itself authenticates through gh's credential helper.
   local token
   token=$(github_token)
   if [[ -n $token ]]; then
-    local -x GITHUB_TOKEN=$token
+    local -x MISE_GITHUB_TOKEN=$token
   fi
   if command -v chezmoi >/dev/null; then
     chezmoi_cmd=(chezmoi)
   elif command -v mise >/dev/null; then
-    chezmoi_cmd=(mise exec chezmoi -- chezmoi)
+    # Before the dotfiles exist nothing pins Chezmoi, and it runs with the GitHub token
+    # in its environment: run the version this repo pins, never whatever is newest.
+    local version
+    version=$(default_var chezmoi_bootstrap_version)
+    [[ $version =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "chezmoi_bootstrap_version is missing or invalid in 00-defaults.yml."
+    chezmoi_cmd=(mise exec "chezmoi@${version#v}" -- chezmoi)
   else
     log_info "Neither chezmoi nor mise is installed yet; skipping Chezmoi step."
     return 0
@@ -153,13 +172,36 @@ gdrive_filters_file() {
   realpath -- "$candidate"
 }
 
+# The Drive account's root folder ID (the shared parent of its top-level files), which
+# identifies the account itself; "unknown" when it can't be read (an empty Drive, say).
+# Read once per run.
+GDRIVE_ROOT_ID=""
+gdrive_root_id() {
+  if [[ -z $GDRIVE_ROOT_ID ]]; then
+    GDRIVE_ROOT_ID=$(rclone backend query "$GDRIVE_REMOTE:" "'root' in parents and trashed = false" 2>/dev/null \
+      | python3 -I -c '
+import json, sys
+try:
+    parents = {p for item in json.load(sys.stdin) for p in item.get("parents", [])}
+except ValueError:
+    parents = set()
+print(parents.pop() if len(parents) == 1 else "unknown")' 2>/dev/null) || GDRIVE_ROOT_ID=unknown
+    GDRIVE_ROOT_ID=${GDRIVE_ROOT_ID:-unknown}
+  fi
+  printf '%s\n' "$GDRIVE_ROOT_ID"
+}
+
 gdrive_baseline_id() {
-  local filters digest=none local_dir="${GDRIVE_LOCAL_DIR:-$HOME/GoogleDrive}"
+  local filters digest=none conf local_dir="${GDRIVE_LOCAL_DIR:-$HOME/GoogleDrive}"
   filters=$(gdrive_filters_file) || return
   if [[ -n $filters ]]; then
     digest=$(sha256sum -- "$filters" | cut -d' ' -f1) || return
   fi
-  printf '%s %s filters=%s\n' "$GDRIVE_REMOTE:${GDRIVE_REMOTE_PATH:-}" "$local_dir" "$digest"
+  # Bound to the config file and OAuth client too: another config with the same
+  # remote name (or another client) gets a new baseline, never this one.
+  conf=$(rclone_config_path) || return
+  printf '%s %s filters=%s config=%s client=%s root=%s\n' "$GDRIVE_REMOTE:${GDRIVE_REMOTE_PATH:-}" "$local_dir" \
+    "$digest" "$(realpath -m -- "$conf")" "${GDRIVE_CLIENT_ID:-}" "$(gdrive_root_id)"
 }
 
 gdrive_bisync_args() {
@@ -228,33 +270,206 @@ atomic_text(path, buf.getvalue(), 0o600)
 PY
 }
 
-switch_or_create_gdrive_remote() {
-  local current
-  if rclone listremotes | grep -Fxq "$GDRIVE_REMOTE:"; then
-    current=$(rclone config dump | jq -r --arg remote "$GDRIVE_REMOTE" '.[$remote].client_id // ""') || return
-    [[ $current != "$GDRIVE_CLIENT_ID" ]] || return 0
-    if [[ ! -t 0 || ! -t 1 ]]; then
-      log_warn "GDRIVE_CLIENT_ID differs from the $GDRIVE_REMOTE remote. Run 'mise run auth -- --step gdrive' in a terminal."
-      return 1
-    fi
-    systemctl --user disable --now rclone-gdrive-bisync.timer >/dev/null 2>&1 || true
-    log_info "Updating $GDRIVE_REMOTE OAuth client; complete sign-in in the browser."
-    write_gdrive_rclone_config || return
-    rclone config reconnect "$GDRIVE_REMOTE:"
-    return
-  fi
+gdrive_marker_path() {
+  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/pop-workstation/gdrive-bisync-initialized"
+}
 
-  if [[ ! -t 0 || ! -t 1 ]]; then
-    log_warn "Google Drive is not authorized. Run 'mise run auth -- --step gdrive' in a terminal."
+# Print each way these settings differ from what the installed sync service runs:
+# its ExecStart is the authority (remote and folder, local folder, filters file,
+# rclone config). A baseline made with other settings would describe folders the
+# timer doesn't sync.
+gdrive_timer_mismatches() {
+  local unit filters conf props
+  unit=$(systemctl --user cat rclone-gdrive-bisync.service 2>/dev/null) || {
+    printf "couldn't read rclone-gdrive-bisync.service\n"
+    return 0
+  }
+  # The unit file must be what systemd has loaded, and nothing in the unit may
+  # change rclone's settings from the environment (that can't be checked here).
+  props=$(systemctl --user show -p NeedDaemonReload,Environment,EnvironmentFiles,UnsetEnvironment rclone-gdrive-bisync.service 2>/dev/null) || {
+    printf "couldn't read rclone-gdrive-bisync.service's settings\n"
+    return 0
+  }
+  [[ $props != *NeedDaemonReload=yes* ]] || printf 'the sync service changed on disk; run: systemctl --user daemon-reload\n'
+  if [[ $props == *RCLONE_* || $props == *XDG_CONFIG_HOME=* || $props =~ (^|[[:space:]=])HOME= ]] \
+      || grep -Eq '^(EnvironmentFiles|UnsetEnvironment)=.+' <<<"$props"; then
+    printf 'the sync service sets rclone options in its environment, which this check cannot follow\n'
+  fi
+  # The service's default rclone config comes from the systemd user manager's
+  # environment, not this shell's.
+  local manager_env manager_config
+  manager_env=$(systemctl --user show-environment 2>/dev/null) || {
+    printf "couldn't read the systemd user manager's environment\n"
+    return 0
+  }
+  if grep -q '^RCLONE_' <<<"$manager_env"; then
+    printf "the systemd user manager sets rclone options, which this check cannot follow\n"
+  fi
+  manager_config=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<<"$manager_env")
+  manager_config=${manager_config:-$(sed -n 's/^HOME=//p' <<<"$manager_env")/.config}
+  filters=$(gdrive_filters_file) || return
+  conf=$(rclone_config_path) || return
+  UNIT=$unit REMOTE="$GDRIVE_REMOTE:${GDRIVE_REMOTE_PATH:-}" LOCAL="${GDRIVE_LOCAL_DIR:-$HOME/GoogleDrive}" \
+    FILTERS="$filters" CONF="$conf" DEFAULT_CONF="$manager_config/rclone/rclone.conf" \
+    python3 -I - <<'PY'
+import os
+import shlex
+
+def real(path):
+    return os.path.realpath(path) if path else ''
+
+lines = [line for line in os.environ['UNIT'].splitlines() if line.startswith('ExecStart=')]
+if len(lines) != 1:
+    raise SystemExit(print('the sync service has no single ExecStart line') or 0)
+words = shlex.split(lines[0].removeprefix('ExecStart='))
+if 'bisync' not in words or len(words) < words.index('bisync') + 3:
+    raise SystemExit(print("the sync service doesn't run rclone bisync") or 0)
+i = words.index('bisync')
+remote, local = words[i + 1], words[i + 2]
+flags = {}
+for word, following in zip(words, words[1:] + ['']):
+    if word.startswith('--') and '=' in word:  # --config=PATH
+        name, _, value = word.partition('=')
+        flags[name] = value
+    elif word.startswith('--'):                # --config PATH
+        flags.setdefault(word, following)
+unit_filters = flags.get('--filters-file', '')
+unit_conf = flags.get('--config', os.environ['DEFAULT_CONF'])
+if remote != os.environ['REMOTE']:
+    print(f'Drive folder is {os.environ["REMOTE"]}, the timer syncs {remote}')
+if real(local) != real(os.environ['LOCAL']):
+    print(f'local folder is {os.environ["LOCAL"]}, the timer syncs {local}')
+if real(unit_filters) != real(os.environ['FILTERS']):
+    print(f'filters file is {os.environ["FILTERS"] or "none"}, the timer uses {unit_filters or "none"}')
+if unit_filters and not os.path.isfile(unit_filters):
+    print(f'the timer needs {unit_filters}, which does not exist')
+if real(unit_conf) != real(os.environ['CONF']):
+    print(f'rclone config is {os.environ["CONF"]}, the timer uses {unit_conf}')
+PY
+}
+
+# Print one field of the Google Drive remote from rclone's config ("" if unset).
+gdrive_remote_field() {
+  rclone config dump | jq -r --arg remote "$GDRIVE_REMOTE" --arg field "$1" '.[$remote][$field] // ""'
+}
+
+# Whether a user unit is definitely stopped: its real state is inactive or failed,
+# or it doesn't exist. Anything else, including systemctl failing, isn't stopped.
+gdrive_unit_stopped() {
+  local state
+  state=$(systemctl --user show -p LoadState,ActiveState "$1" 2>/dev/null) || return 1
+  [[ $state == *LoadState=not-found* ]] && return 0
+  [[ $state == *ActiveState=inactive* || $state == *ActiveState=failed* ]]
+}
+
+# Stop the sync timer and any sync already running, and confirm both stopped.
+stop_gdrive_sync() {
+  systemctl --user disable --now rclone-gdrive-bisync.timer >/dev/null 2>&1 || true
+  systemctl --user stop rclone-gdrive-bisync.service >/dev/null 2>&1 || true
+  if ! gdrive_unit_stopped rclone-gdrive-bisync.service || ! gdrive_unit_stopped rclone-gdrive-bisync.timer; then
+    log_error "Couldn't confirm the Google Drive sync stopped, so nothing was changed. Stop it with: systemctl --user disable --now rclone-gdrive-bisync.timer && systemctl --user stop rclone-gdrive-bisync.service"
     return 1
+  fi
+}
+
+# Whether rclone.conf at $1 differs from what was staged (hash $2; empty when there was
+# no file), or is no longer a regular file.
+gdrive_conf_changed() {
+  local path=$1 before=$2
+  [[ -L $path || ( -e $path && ! -f $path ) ]] && return 0
+  if [[ -n $before ]]; then
+    [[ ! -f $path || $(sha256sum < "$path") != "$before" ]]
+  else
+    [[ -e $path ]]
+  fi
+}
+
+# Put the sync timer back as it was: enabled ($1) and running ($2) are separate.
+restore_gdrive_timer() {
+  local ok=1
+  [[ -z $1 ]] || systemctl --user enable rclone-gdrive-bisync.timer >/dev/null 2>&1 || ok=""
+  [[ -z $2 ]] || systemctl --user start rclone-gdrive-bisync.timer >/dev/null 2>&1 || ok=""
+  [[ -n $ok ]] || log_warn "Couldn't put the Google Drive sync timer back; check: systemctl --user status rclone-gdrive-bisync.timer"
+  [[ -n $2 ]] || log_info "The Google Drive sync timer stays stopped, as it was before."
+}
+
+GDRIVE_STAGED=""
+remove_gdrive_staged() {
+  [[ -z $GDRIVE_STAGED ]] || rm -f -- "$GDRIVE_STAGED"
+  GDRIVE_STAGED=""
+}
+
+switch_or_create_gdrive_remote() {
+  local current="" conf_path before=""
+  if rclone listremotes | grep -Fxq "$GDRIVE_REMOTE:"; then
+    current=$(gdrive_remote_field client_id) || return
+    # Signed in with this client. A remote with no token is a sign-in that never
+    # finished (closed browser tab), and a different secret means it was rotated.
+    if [[ $current == "$GDRIVE_CLIENT_ID" && $(gdrive_remote_field client_secret) == "$GDRIVE_CLIENT_SECRET" \
+          && -n $(gdrive_remote_field token) ]]; then
+      return 0
+    fi
+  fi
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    log_warn "Google Drive needs signing in. Run 'mise run auth -- --step gdrive' in a terminal."
+    return 1
+  fi
+  conf_path=$(rclone_config_path) || return
+  if [[ -L $conf_path || ( -e $conf_path && ! -f $conf_path ) ]]; then
+    log_error "Refusing to replace $conf_path: it is a symlink or not a regular file."
+    return 1
+  fi
+  if [[ -n $current && $current != "$GDRIVE_CLIENT_ID" ]]; then
+    log_info "Updating the $GDRIVE_REMOTE OAuth client."
+  elif [[ -n $current ]]; then
+    log_info "The last Google Drive sign-in didn't finish, or the client changed; signing in again."
   fi
   log_info "Complete Google Drive sign-in in the browser."
-  write_gdrive_rclone_config || return
-  rclone config reconnect "$GDRIVE_REMOTE:" || return
-  rclone listremotes | grep -Fxq "$GDRIVE_REMOTE:" || {
-    log_error "rclone did not save the $GDRIVE_REMOTE remote."
-    return 1
-  }
+  # Sign in against a private copy. The real config, and the sync timer using it,
+  # stay untouched until sign-in succeeds; a cancelled or failed sign-in (even
+  # Ctrl-C) changes nothing and leaves no copy of your credentials behind.
+  mkdir -p -- "${conf_path%/*}" || return
+  GDRIVE_STAGED=$(mktemp "${conf_path%/*}/.rclone.conf.sign-in.XXXXXX") || return
+  trap remove_gdrive_staged EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [[ -f $conf_path ]]; then
+    cp -- "$conf_path" "$GDRIVE_STAGED" || return
+    before=$(sha256sum < "$GDRIVE_STAGED")  # The bytes actually staged.
+  fi
+  chmod 600 -- "$GDRIVE_STAGED" || return
+  if RCLONE_CONFIG=$GDRIVE_STAGED write_gdrive_rclone_config \
+      && RCLONE_CONFIG=$GDRIVE_STAGED rclone config reconnect "$GDRIVE_REMOTE:" \
+      && [[ -n $(RCLONE_CONFIG=$GDRIVE_STAGED gdrive_remote_field token) ]]; then
+    # A sync still running would write tokens back to the old config: stop it first,
+    # then check nothing changed the live file since it was copied (another remote's
+    # token refresh, an edit) or replaced it with something that isn't a file.
+    local timer_was_enabled="" timer_was_active=""
+    systemctl --user is-enabled --quiet rclone-gdrive-bisync.timer 2>/dev/null && timer_was_enabled=1
+    gdrive_unit_stopped rclone-gdrive-bisync.timer || timer_was_active=1
+    if gdrive_conf_changed "$conf_path" "$before"; then
+      # Checked before stopping anything, so a token refresh during sign-in leaves the sync running.
+      log_error "$conf_path changed while you were signing in, so it was left as it is. Run this again."
+    elif ! stop_gdrive_sync; then
+      :
+    elif gdrive_conf_changed "$conf_path" "$before"; then
+      log_error "$conf_path changed while you were signing in, so it was left as it is. Run this again."
+      # The old config and baseline are untouched, so put the sync back exactly as it was.
+      restore_gdrive_timer "$timer_was_enabled" "$timer_was_active"
+    # rclone can't say which Google account this is, so the old sync baseline must
+    # be gone before the new sign-in is live; the next step asks before a resync.
+    elif rm -f -- "$(gdrive_marker_path)" && [[ ! -e $(gdrive_marker_path) ]] \
+        && mv -T -f -- "$GDRIVE_STAGED" "$conf_path"; then
+      GDRIVE_STAGED=""
+      trap - EXIT INT TERM
+      return 0
+    fi
+  else
+    log_error "Google Drive sign-in didn't finish, so your rclone settings weren't changed. Run this again to retry."
+  fi
+  remove_gdrive_staged
+  trap - EXIT INT TERM
+  return 1
 }
 
 # Use the folder and remote path that the dotfiles' bisync timer uses (Chezmoi
@@ -299,34 +514,103 @@ auth_gdrive() {
   fi
 
   local local_dir="${GDRIVE_LOCAL_DIR:-$HOME/GoogleDrive}"
-  local state="${XDG_STATE_HOME:-$HOME/.local/state}/pop-workstation"
-  local marker="$state/gdrive-bisync-initialized"
-  local baseline filters answer unit_files
+  local marker state baseline filters answer unit_files timer_unit="" mismatches lock_fd
+  marker=$(gdrive_marker_path)
+  state=${marker%/*}
+
+  # Check the settings first: a mismatch must stop before any sign-in or change.
+  unit_files=$(systemctl --user list-unit-files rclone-gdrive-bisync.timer --no-legend 2>/dev/null || true)
+  grep -Eq '^rclone-gdrive-bisync\.timer([[:space:]]|$)' <<<"$unit_files" && timer_unit=1
+  if [[ -n $timer_unit ]]; then
+    mismatches=$(gdrive_timer_mismatches) || return
+    if [[ -n $mismatches ]]; then
+      log_error "These Google Drive settings don't match what the sync timer uses, so nothing was changed:"
+      printf '  - %s\n' "${mismatches//$'\n'/$'\n'  - }" >&2
+      log_error "Unset the GDRIVE_* (or RCLONE_CONFIG) overrides above, or change the sync service (gdrive_* in your Chezmoi data), then run this again."
+      return 1
+    fi
+  fi
 
   mkdir -p "$local_dir" || return
   switch_or_create_gdrive_remote || return
   baseline=$(gdrive_baseline_id) || return
 
-  if [[ ! -f $marker || $(<"$marker") != "$baseline" ]]; then
-    systemctl --user disable --now rclone-gdrive-bisync.timer >/dev/null 2>&1 || true
+  # Serialize: two auth runs must never share the approved-filters snapshot or race a resync.
+  mkdir -p "$state" || return
+  exec {lock_fd}>"$state/gdrive-auth.lock" || return
+  flock -n "$lock_fd" || { log_error "Another Google Drive setup is already running; let it finish first."; return 1; }
+  # A baseline whose Drive account can't be identified is never reused.
+  if [[ ! -f $marker || $(<"$marker") != "$baseline" || $baseline == *" root=unknown"* ]]; then
+    # Ask before touching the sync: refusing or declining changes nothing.
+    if [[ ! -t 0 || ! -t 1 ]] && [[ ${GDRIVE_RESYNC_CONFIRMED:-} != 1 ]]; then
+      log_warn "Google Drive needs a full two-way sync (rclone bisync --resync) first, which can change files on this computer and in Drive. Run 'mise run auth -- --step gdrive' in a terminal to review and confirm it."
+      return 1
+    fi
     if [[ -t 0 && -t 1 ]]; then
       filters=$(gdrive_filters_file) || return
       log_info "Google Drive folder: $GDRIVE_REMOTE:${GDRIVE_REMOTE_PATH:-(all of My Drive)}"
       log_info "Local folder: $local_dir"
       log_info "Filters: ${filters:-none (everything in the Drive folder syncs)}"
       read -r -p 'Run the full Google Drive sync with these settings? [y/N] ' answer || return
-      [[ $answer == [yY]* ]] || { log_warn "Google Drive resync skipped."; return 0; }
+      [[ $answer == [yY]* ]] || { log_warn "Google Drive resync skipped; the sync timer stays as it was."; return 0; }
     fi
+    # Sync exactly what was approved: freeze the arguments now, and refuse if the
+    # filters file (or its absence) changes before the resync starts.
     local -a args
     mapfile -t args < <(gdrive_bisync_args) || return
+    # Check before stopping anything (an edit while the question was open leaves the
+    # sync running), and again after (an edit during the stop).
+    if [[ $(gdrive_baseline_id) != "$baseline" ]]; then
+      log_error "The Google Drive filters changed while you were answering, so nothing was synced. Run this again."
+      return 1
+    fi
+    # A sync already running would race the resync for bisync's lock.
+    stop_gdrive_sync || return
+    if [[ $(gdrive_baseline_id) != "$baseline" ]]; then
+      log_error "The Google Drive filters changed before the sync started, so nothing was synced; the sync timer is left stopped until you run this again."
+      return 1
+    fi
+    # Resync from a private copy of exactly the approved filter bytes, so an edit after
+    # approval can't widen what this two-way sync touches. bisync records the filters'
+    # MD5 in <filters-file>.md5; copying that next to the real file afterwards lets the
+    # timer (which uses the real file) carry on, and still stop if the real file differs.
+    local i approved="" approved_dir="" approved_digest real_filters=""
+    for i in "${!args[@]}"; do
+      if [[ ${args[i]} == --filters-file ]]; then
+        real_filters=${args[i + 1]}
+        approved_dir=$(mktemp -d "$state/approved-filters.XXXXXX") || return
+        approved="$approved_dir/filters"
+        cp -- "$real_filters" "$approved" || { rm -rf -- "$approved_dir"; return 1; }
+        approved_digest=$(sha256sum -- "$approved" | cut -d' ' -f1) || { rm -rf -- "$approved_dir"; return 1; }
+        if [[ $baseline != *" filters=$approved_digest "* ]]; then
+          rm -rf -- "$approved_dir"
+          log_error "The Google Drive filters changed before the sync started, so nothing was synced; the sync timer is left stopped until you run this again."
+          return 1
+        fi
+        args[i + 1]=$approved
+      fi
+    done
+    # Approved with filters but none to pass (the file vanished meanwhile): never sync unfiltered.
+    if [[ $baseline != *" filters=none "* && -z $approved ]]; then
+      log_error "The approved Google Drive filters are missing, so nothing was synced; the sync timer is left stopped until you run this again."
+      return 1
+    fi
     log_info "Running initial rclone bisync --resync..."
-    rclone "${args[@]}" --resync --resync-mode newer || return
+    if ! rclone "${args[@]}" --resync --resync-mode newer; then
+      [[ -z $approved_dir ]] || rm -rf -- "$approved_dir"
+      return 1
+    fi
+    if [[ -n $approved ]]; then
+      local copied=1
+      cp -- "$approved.md5" "$real_filters.md5" || copied=""
+      rm -rf -- "$approved_dir"
+      [[ -n $copied ]] || return 1
+    fi
     mkdir -p "$state" || return
     printf '%s\n' "$baseline" > "$marker" || return
   fi
 
-  unit_files=$(systemctl --user list-unit-files rclone-gdrive-bisync.timer --no-legend 2>/dev/null || true)
-  if grep -Eq '^rclone-gdrive-bisync\.timer([[:space:]]|$)' <<<"$unit_files"; then
+  if [[ -n $timer_unit ]]; then
     systemctl --user enable --now rclone-gdrive-bisync.timer \
       || log_warn "Could not enable rclone-gdrive-bisync.timer."
   fi

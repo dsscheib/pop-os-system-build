@@ -21,14 +21,14 @@ Everything else updates itself or is covered below under [When something goes wr
 5. Wait for it to finish. Each step starts with a `==>` line, and a `==> Summary` at the end shows which steps were ok, skipped or failed. A failed step doesn't stop the later ones.
 6. Near the end, the `dotfiles` step may ask up to three questions. Answering `y` to each is the normal choice:
    - `Pull them now with chezmoi update?`: another machine pushed dotfiles changes. Pulling gets them.
-   - `Commit and push them?`: lists the files `update` saved to your dotfiles (AI memory files, your AI tool bumps, Mise lock files). Saying yes sends them to GitHub for your other machines. See [Save the dotfiles changes](#save-the-dotfiles-changes).
-   - `Push them now?`: you have dotfiles commits that never reached GitHub.
+   - `Commit them?`: lists every file `update` saved to your dotfiles (AI memory files, your AI tool bumps, Mise lock files). Saying yes commits exactly those files. See [Save the dotfiles changes](#save-the-dotfiles-changes).
+   - `Push these commits?`: lists every dotfiles commit that isn't on GitHub yet, including older ones, and the branch they go to. Saying yes sends them to your other machines.
 7. Read the end of the output:
    - **Firmware updates listed?** Install them when you're ready to reboot: `fwupdmgr update`.
    - **Dev tools listed as outdated?** That's only a report. See [Monthly](#monthly-newer-dev-tools) when you want them.
 8. If the kernel was updated, reboot when convenient.
 
-That's it. A snapshot is taken before and after every APT upgrade, so a bad update can be undone (see [Undo a bad system update](#undo-a-bad-system-update)).
+That's it. If you set up Snapper (step 1 of the README's fresh install), a snapshot is taken before and after every APT upgrade, so a bad update can be undone (see [Undo a bad system update](#undo-a-bad-system-update)).
 
 ### What `update` does
 
@@ -54,11 +54,11 @@ update --only apt,flatpak         # run only some steps
 update --help                     # list every option
 ```
 
-`update` works from any folder. It uses this repo at `~/github/pop-os-system-build`. If you keep it somewhere else, set `POP_WORKSTATION_REPO` to its path.
+`update` is a shortcut your dotfiles define for `mise run update` in this repo, so it works from any folder once your dotfiles are applied. On a machine without them, run `mise run update` from `~/github/pop-os-system-build` instead (options go after `--`, for example `mise run update -- --only apt`). If you keep the repo somewhere else, set `POP_WORKSTATION_REPO` to its path.
 
 ### Save the dotfiles changes
 
-The `dotfiles` step lists the files `update` saved to your dotfiles and asks `Commit and push them?`. Answer `y`, and your other machines get them on their next `update` or `chezmoi update`.
+The `dotfiles` step lists the files `update` saved to your dotfiles and asks `Commit them?`, then lists every commit not on GitHub yet and asks `Push these commits?`. Answer `y` to both, and your other machines get them on their next `update` or `chezmoi update`.
 
 It only commits files `update` itself manages: AI memory files, Mise lock folders, and your Mise `config.toml` and `mise.lock`. Anything else you changed in your dotfiles is listed as "left for you", and never committed for you. Review those with `chezmoi git -- status`.
 
@@ -99,8 +99,8 @@ Your dev tools (uv, Node, Rust and the rest) are pinned in your dotfiles' Mise c
 4. Save it and send it to GitHub:
 
    ```bash
-   chezmoi git -- add dot_config/mise
-   chezmoi git -- commit -m "Bump Mise tools"
+   chezmoi git -- add --all -- dot_config/mise
+   chezmoi git -- commit -m "Bump Mise tools" -- dot_config/mise
    chezmoi git -- push
    ```
 
@@ -227,7 +227,7 @@ Start with:
 mise run doctor
 ```
 
-It checks this repo and your dotfiles against GitHub, files that would stop `apply`, a pending restart, firmware, dev tools and this repo's pins. It changes nothing. Each problem is marked `FIX` (needs doing) or `tip` (when you have time), followed by the command that fixes it.
+It checks this repo and your dotfiles against GitHub, files that would stop `apply`, a pending restart, firmware, dev tools and this repo's pins. It only looks: the one thing it updates is git's copy of what's on GitHub (`git fetch`), which never touches your files. A check that can't run is reported, never shown as fine. Each problem is marked `FIX` (needs doing) or `tip` (when you have time), followed by the command that fixes it.
 
 ### "'chezmoi apply' would stop to ask about these files"
 
@@ -260,11 +260,11 @@ Before `mise run apply` or `mise run role` changes anything, it checks this repo
 - **Not sure?** Answer `n`, run the fixes it printed (usually `git -C ~/github/pop-os-system-build pull --rebase --autostash`), then run `apply` again.
 - **Testing a branch or your own edits on purpose?** Answer `y`.
 
-`mise run plan` shows the same warning but never asks, because it changes nothing. To skip the check, for example in a script, set `POP_SKIP_REPO_CHECK=1`.
+`mise run plan` shows the same warning but never asks, because it doesn't change your system (the check runs `git fetch`, which only refreshes git's copy of GitHub). To skip the check, for example in a script, set `POP_SKIP_REPO_CHECK=1`.
 
 ### Undo a bad system update
 
-Every APT upgrade takes a Snapper snapshot before and after.
+This needs Snapper (step 1 of the README's fresh install). With it, every APT upgrade takes a snapshot before and after. If taking a snapshot fails, the upgrade still runs, so check `sudo snapper list` for the pair before relying on it.
 
 1. List the snapshots and note the number in the `#` column of the "pre" snapshot from before the bad upgrade:
 

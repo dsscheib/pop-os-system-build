@@ -18,7 +18,9 @@ main() {
     log_info "STM32CubeProgrammer is already installed from this archive at $target (unchanged)."
     return 0
   fi
+  if stop_if_check_only STM32CubeProgrammer "$archive"; then return 0; fi
   start_workspace cubeprogrammer
+  archive=$(stage_installer "$archive")
   python3 "$SCRIPT_DIR/scripts/st_assets.py" zip "$archive" "$WORK_DIR/archive"
   # The supplied Linux launcher loads the adjacent .exe, which is an IzPack JAR.
   # Invoke Java directly so paths are quoted and its failure status is preserved.

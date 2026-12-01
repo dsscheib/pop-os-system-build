@@ -104,7 +104,7 @@ install -m 0600 /path/to/backup/key.txt ~/.config/chezmoi/key.txt
 ### 4. First apply
 
 ```bash
-mise run plan    # optional: preview what will change, without changing anything
+mise run plan    # optional: preview what will change (it changes nothing on the system; it does run git fetch)
 mise run apply
 ```
 
@@ -124,7 +124,7 @@ This walks through each interactive sign-in and skips any step that doesn't appl
 
 1. **GitHub CLI**: signs in through your browser.
 2. **Dotfiles**: runs Chezmoi with `dotfiles_repo`, which also installs your Mise runtimes and CLIs.
-3. **Google Drive**: if your dotfiles provide the OAuth client, signs in to rclone and asks before the first full two-way sync.
+3. **Google Drive**: if your dotfiles provide the OAuth client, signs in to rclone and asks before the first full two-way sync. It asks again after any new sign-in, because it can't tell whether you signed in to the same Google account. Without a terminal it never starts that sync, and it refuses settings that differ from what your dotfiles' sync timer uses.
 4. **Herdr**: hooks Herdr into whichever agent CLIs are installed.
 
 To redo a single step later: `mise run auth -- --step gdrive` (or `github`, `chezmoi`, `herdr`). Every step is safe to rerun if one stops partway, for example on a network error or a closed browser tab.
@@ -152,7 +152,7 @@ Now that your dotfiles and Mise tools are in place, this second run sets up ever
 | Bring the system back in line, or pick up changes to this repo | `mise run apply` |
 | Run just one area | `mise run role browsers` (several at once: `mise run role gcc,llvm`) |
 | Update installed software (APT, Flatpak, Neovim and tmux plugins, and your AI tools: Codex, Copilot and Antigravity; reports firmware and Mise updates), and save AI memory files and Mise changes to your dotfiles (it asks before committing and pushing) | `mise run update` |
-| Find out what's out of date or out of step, with the command that fixes each thing (changes nothing) | `mise run doctor` |
+| Find out what's out of date or out of step, with the command that fixes each thing (it only looks, apart from a `git fetch`) | `mise run doctor` |
 | Pull dotfile changes (also installs updated Mise tools) | `chezmoi update` |
 | Upgrade runtimes and CLIs pinned in your dotfiles | `mise run update -- --only mise --bump-mise`, then review and commit your dotfiles |
 | Check this repo's pinned downloads for new releases | `mise run pins` (update one with `mise run pins -- --bump NAME`) |
@@ -165,7 +165,7 @@ Use any of these names with `mise run role <name>`:
 
 | Role (extra tags) | What it sets up |
 | :--- | :--- |
-| `system` | APT upgrades, UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
+| `system` | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place; `mise run role system` upgrades too, with snapshots only if the Snapper hook is already installed), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
 | `snapper` | Snapper root snapshots, `snapper-rollback`, snapshots around APT upgrades, optional hibernation |
 | `toolchains` (`gcc`, `llvm`, `arm`, `avr`, `riscv`) | Newest GCC/G++ and LLVM/Clang (from `apt.llvm.org`), linked into `~/.local/bin`, plus ARM, AVR and RISC-V cross-compilers |
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |
@@ -175,6 +175,8 @@ Use any of these names with `mise run role <name>`:
 | `workstation` (`chezmoi`, `mise`, `neovim`, `tmux`) | Applies dotfile changes, installs missing Mise tools, sets up the Neovim Python provider and config, and installs tmux plugins |
 | `completions` | Shell completions for `codex`, `herdr`, `rustup` and `cargo` |
 | `stm32` | ST-LINK udev rules and STMicroelectronics tools (opt-in; see below) |
+
+Vendor APT repositories (Mozilla, Google Chrome, Brave, VS Code, GitHub CLI, Claude Code) rank everything except their own packages below Pop!_OS and Ubuntu, so they can't replace a system package. That's a ranking, not a ban: a package only the vendor ships can still be installed as a dependency. apt.llvm.org and the KiCad PPA are trusted without that limit, because LLVM's libraries share names with Ubuntu's and the KiCad PPA is meant to replace Ubuntu's `kicad`.
 
 ## Optional extras
 
@@ -219,10 +221,11 @@ This does the same job as the `snapper` role, for a machine where you don't want
 | :--- | :--- |
 | `mise: command not found` right after bootstrap | `export PATH="$HOME/.local/bin:$PATH"`, or log out and back in |
 | `apply` stops with "Root must mount /@ and /.snapshots must mount /@snapshots…" | Your root isn't the Btrfs layout from step 1. Set `enable_snapper: false` in `local.yml`, or convert the disk from a live USB. |
-| The containers role asks for subordinate IDs | Run the `sudo usermod --add-subuids … --add-subgids …` command it prints, then `mise run role containers` |
+| The containers role asks for subordinate IDs | If your account has none, run the `sudo usermod --add-subuids … --add-subgids …` command it prints (the range is free on this machine), then `mise run role containers`. If your range overlaps another account's, the printed command moves your range. If you already have containers, it starts with `podman system reset`: back up any container data first, because that deletes your containers, images and volumes (their files are owned by the old IDs) |
 | Chezmoi can't decrypt files during `mise run auth` | Your age key isn't at `~/.config/chezmoi/key.txt` (see step 3) |
 | `apply` stops with "'chezmoi apply' would stop to ask about these files…" | AI memory files and Mise lockfiles are copied into your dotfiles automatically, so this is another file: an app rewrote a dotfile, for example a COSMIC Terminal window opened before the fonts were installed resets `font_name`. Close and reopen that app. The message shows what changed in each file and the two commands to choose from: keep the dotfiles version (`chezmoi apply --force ~/<path>`) or keep yours (`chezmoi re-add ~/<path>`) |
 | `apply` warns that this repo is out of step and asks "Go on anyway?" | Your clone is behind GitHub, has uncommitted changes, or is on another branch. Answer `n` and run the fixes it prints, or `y` if you're testing a branch on purpose. See [docs/updating.md](docs/updating.md#this-repo-is-out-of-step) |
+| `mise run auth` says the Google Drive settings "don't match what the sync timer uses" | A `GDRIVE_LOCAL_DIR`, `GDRIVE_REMOTE_PATH`, `GDRIVE_REMOTE` or `GDRIVE_FILTERS_FILE` override (or `gdrive-oauth.env`) points somewhere other than your Chezmoi data and `~/.config/rclone/gdrive-filters.txt`. Remove the override, or change `gdrive_*` in your Chezmoi data, so the first sync and the timer use the same folders |
 | `mise run auth` says `GDRIVE_CLIENT_ID` isn't a Google OAuth client ID, or the browser says "The OAuth client was not found" | `~/.config/rclone/gdrive-oauth.env` in your dotfiles still holds placeholder values, or the client was deleted. Put your Google Cloud OAuth client ID and secret in it, run `chezmoi add --encrypt ~/.config/rclone/gdrive-oauth.env`, then `mise run auth -- --step gdrive` |
 | "Permission denied" on a serial port or debug probe | Log out and back in to pick up the new groups, then reconnect the device |
 | After `systemctl suspend-then-hibernate`, the laptop wakes after an hour and stays on instead of hibernating | A known systemd bug ([systemd#38193](https://github.com/systemd/systemd/issues/38193)) that hits some cycles, not all. `enable_hibernation` installs a sleep hook that works around it; rerun `mise run role snapper` if the laptop was set up before the hook existed. `journalctl -b -u systemd-suspend-then-hibernate.service | grep pop-workstation-s2h-timer` shows, for each wake, how far it was from the deadline and whether the hook waited. If it still stays on, suspend again, or use `systemctl hibernate` when the laptop goes in a bag. |

@@ -121,6 +121,8 @@ install_ansible
         logged = calls.read_text()
         self.assertIn('uv tool install --force --with-executables-from ansible-core ansible-core==', logged)
         self.assertIn('uv tool install --force ansible-lint==', logged)
+        # ansible-lint's own venv gets the pinned ansible-core, not PyPI's newest.
+        self.assertRegex(logged, r'ansible-lint==[0-9.]+ --with ansible-core==[0-9.]+')
 
     def test_bootstrap_install_mise_upgrades_outdated_local_mise(self):
         home = self.root / 'home'
@@ -155,6 +157,57 @@ curl() { printf 'should not download\n' >&2; return 99; }
 install_mise
 ''', home, self.root / 'work')
         self.assertEqual(skip_res.returncode, 0, skip_res.stderr)
+
+    def test_bootstrap_install_uv_upgrades_only_its_own_outdated_copy(self):
+        import hashlib, io, tarfile
+        home = self.root / 'home'
+        local_bin = home / '.local/bin'
+        local_bin.mkdir(parents=True)
+        (local_bin / 'uv').write_text('#!/bin/sh\necho "uv 0.1.0"\n')
+        (local_bin / 'uv').chmod(0o755)
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode='w:gz') as archive:
+            for name in ('uv', 'uvx'):
+                body = f'#!/bin/sh\necho new-{name}\n'.encode()
+                info = tarfile.TarInfo(f'uv-x86_64-unknown-linux-gnu/{name}')
+                info.size, info.mode = len(body), 0o755
+                archive.addfile(info, io.BytesIO(body))
+        tarball = self.root / 'uv.tar.gz'
+        tarball.write_bytes(payload.getvalue())
+        sha = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        work = self.root / 'work'
+        work.mkdir()
+        upgrade = self.bash('''
+HOME="$1"; WORK_DIR="$2"; UV_SHA256="$3"; PAYLOAD="$4"; SCRIPT_DIR="$5"
+PATH="$HOME/.local/bin:$PATH"
+curl() { cp "$PAYLOAD" "${@: -1}"; }
+install_uv
+''', home, work, sha, tarball, REPO)
+        self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+        self.assertEqual((local_bin / 'uv').read_text(), '#!/bin/sh\necho new-uv\n')
+        self.assertTrue((local_bin / 'uvx').exists())
+
+        # A uv installed elsewhere (a package manager's) is left alone.
+        other = self.root / 'usr-bin'
+        other.mkdir()
+        (other / 'uv').write_text('#!/bin/sh\necho "uv 0.1.0"\n')
+        (other / 'uv').chmod(0o755)
+        keep = self.bash('''
+PATH="$1:$PATH"
+curl() { echo 'should not download' >&2; return 99; }
+install_uv
+''', other)
+        self.assertEqual(keep.returncode, 0, keep.stderr)
+        self.assertIn('left alone', keep.stdout + keep.stderr)
+
+        # The pinned version is kept without downloading.
+        pinned = self.bash('''
+uv() { echo "uv $UV_VERSION (x86_64-unknown-linux-gnu)"; }
+curl() { echo 'should not download' >&2; return 99; }
+install_uv
+''')
+        self.assertEqual(pinned.returncode, 0, pinned.stderr)
+        self.assertIn('is already installed', pinned.stdout + pinned.stderr)
 
     def test_tpm_missing_plugin_probe_ignores_comments_and_strips_branch_refs(self):
         tasks = yaml.safe_load((ANSIBLE_DIR / 'roles/workstation/tasks/main.yml').read_text(encoding='utf-8'))
@@ -193,10 +246,13 @@ install_mise
 
         vendor_apps = yaml.safe_load((ANSIBLE_DIR / 'roles/desktop_apps/tasks/vendor_apps.yml').read_text(encoding='utf-8'))
         saleae_block = next(entry['block'] for entry in vendor_apps if 'saleae' in entry.get('tags', []))
-        saleae_dir_stat = next(t for t in saleae_block if t['name'] == 'Check whether Saleae Logic destination directory exists')
-        self.assertEqual(saleae_dir_stat['register'], 'desktop_apps_saleae_dir_stat')
+        # In check mode a missing AppImage is reported, not downloaded and thrown away.
+        saleae_stat = next(t for t in saleae_block if t['name'] == 'Check whether the pinned Saleae Logic AppImage is present')
+        self.assertEqual(saleae_stat['register'], 'desktop_apps_saleae_stat')
         saleae_dl = next(t for t in saleae_block if t['name'] == 'Download verified Saleae Logic 2 AppImage')
-        self.assertIn('desktop_apps_saleae_dir_stat.stat.exists', saleae_dl['when'])
+        self.assertEqual(saleae_dl['when'], 'not ansible_check_mode or desktop_apps_saleae_stat.stat.exists')
+        saleae_report = next(t for t in saleae_block if t['name'] == 'Report Saleae Logic drift in check mode')
+        self.assertEqual(saleae_report['when'], ['ansible_check_mode', 'not desktop_apps_saleae_stat.stat.exists'])
 
         flatpak_tasks = yaml.safe_load((ANSIBLE_DIR / 'roles/desktop_apps/tasks/flatpak.yml').read_text(encoding='utf-8'))
         fp_probe = next(t for t in flatpak_tasks if t['name'] == 'Check whether flatpak binary is installed')
@@ -274,7 +330,9 @@ install_mise
 
         mise_bin = subprocess.run(['which', 'mise'], capture_output=True, text=True)
         if mise_bin.returncode == 0:
-            mise_env = dict(env, MISE_TRUSTED_CONFIG_PATHS=str(REPO))
+            # Never install tools into the real Mise data folder from a test.
+            mise_env = dict(env, MISE_TRUSTED_CONFIG_PATHS=str(REPO), MISE_AUTO_INSTALL='0',
+                            MISE_EXEC_AUTO_INSTALL='0', MISE_TASK_RUN_AUTO_INSTALL='0')
             mise_role = subprocess.run(
                 [mise_bin.stdout.strip(), 'run', 'role', 'stm32', '--check'],
                 cwd=REPO,
@@ -318,6 +376,21 @@ install_mise
         subprocess.run(['bash', script, 'apply'], env=dict(env, POP_SKIP_REPO_CHECK='1'),
                        stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertFalse(any(c.startswith('python3') for c in log.read_text().splitlines()))
+
+    def test_environment_never_reaches_the_on_disk_fact_cache(self):
+        # ansible.cfg caches facts on disk; env facts would store every exported variable there.
+        play = yaml.safe_load((ANSIBLE_DIR / 'playbook.yml').read_text())[0]
+        self.assertIn('!env', play['gather_subset'])
+        cfg = (ANSIBLE_DIR / 'ansible.cfg').read_text()
+        self.assertIn('fact_caching = memory', cfg)
+        self.assertNotIn('fact_caching_connection', cfg)
+        cleanup = next(t for t in play['pre_tasks'] if t['name'] == 'Remove the old on-disk Ansible fact cache')
+        self.assertEqual(cleanup['ansible.builtin.file']['state'], 'absent')
+        for path in project_yaml_files():
+            with self.subTest(path=path.relative_to(REPO)):
+                text = path.read_text()
+                self.assertNotIn("ansible_facts['env']", text)
+                self.assertNotIn('ansible_env', text)
 
     def test_ansible_yaml_files_parse_cleanly(self):
         yaml_files = project_yaml_files()

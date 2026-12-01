@@ -119,6 +119,10 @@ def extract_tar(archive, destination):
             archive.extract(member, root, set_attrs=True, numeric_owner=False, filter='data')
         else:
             archive.extract(member, root, set_attrs=True, numeric_owner=False)
+    # Each link was checked when it was extracted, but a later member can turn an
+    # earlier, harmless-looking link into an escape (a/b/link -> d/../../.., then
+    # a/b/d -> .). Check every link again now that the tree is complete.
+    _remove_escaping_symlinks(root, root.resolve())
 
 
 def makeself(source, destination):

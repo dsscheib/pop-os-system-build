@@ -2,6 +2,8 @@
 
 This document captures the locked architecture, ownership boundaries, and phased migration plan from the v1 Bash installer (`pop_os_config.sh`) to **v2** (**Ansible + Mise + Chezmoi**).
 
+> **Historical design record.** This was the plan for the v2 migration and is not kept in step with the code. For how things work now, see the [README](../README.md) and [updating.md](updating.md).
+
 ## Locked Design Decisions
 
 1. **Tooling Stack**: **Ansible** (`ansible-core` installed via `uv`) + **Mise** + **Chezmoi**.
@@ -101,7 +103,7 @@ pop-os-system-build/
 8. `mise run apply` *(Pass 2: converge Chezmoi/Mise-dependent Neovim/TPM plugins & dynamic completions)*
 
 ### Day-2 Ongoing Management
-- **Upgrade dev runtimes & CLIs**: `mise upgrade --bump && chezmoi re-add ~/.config/mise` (then commit & push `dotfiles`)
+- **Upgrade dev runtimes & CLIs**: `mise run update -- --only mise --bump-mise` (see [updating.md](updating.md); never `chezmoi re-add` all of `~/.config/mise`, which can commit files holding tokens)
 - **Sync dotfile & toolchain updates**: `chezmoi update` (automatically triggers `mise install` when `mise.lock` changes)
 - **Check OS/desktop drift**: `mise run plan`
 - **Converge OS/desktop or a single role**: `mise run apply` or `mise run role llvm`

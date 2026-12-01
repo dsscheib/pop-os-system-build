@@ -1,0 +1,35 @@
+---
+# Limit what a vendor APT repository can supply. Its own packages keep normal
+# priority; anything else it offers ranks below the distribution (100), so a
+# vendor repository can never replace a distribution package during an upgrade.
+# This is a ranking, not a ban: a package only the vendor ships can still be
+# installed if something asks for it (as a dependency, for example).
+#
+# Trusted exceptions, left unpinned on purpose: apt.llvm.org (its runtime
+# libraries share names with Ubuntu's, so a lower rank could pull in a mismatched
+# library) and the KiCad PPA (it exists to replace Ubuntu's kicad).
+# Imported with `ansible.builtin.import_role` (static), like prune_versions.
+#
+# Variables:
+#   apt_origin_pin_name      file name under /etc/apt/preferences.d
+#   apt_origin_pin_origin    the repository's host name (APT "origin")
+#   apt_origin_pin_packages  package names or globs this repository is for
+
+- name: Limit which packages this APT repository supplies - {{ apt_origin_pin_origin }}
+  ansible.builtin.copy:
+    content: |
+      # Managed by pop-os-system-build. These packages come from {{ apt_origin_pin_origin }}
+      # as usual; anything else it offers ranks below the distribution, so it can't
+      # replace a distribution package.
+      Package: {{ apt_origin_pin_packages | join(' ') }}
+      Pin: origin {{ apt_origin_pin_origin }}
+      Pin-Priority: 500
+
+      Package: *
+      Pin: origin {{ apt_origin_pin_origin }}
+      Pin-Priority: 100
+    dest: "/etc/apt/preferences.d/{{ apt_origin_pin_name }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true

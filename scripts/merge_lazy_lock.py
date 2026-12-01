@@ -50,18 +50,54 @@ def _git(repo_dir, *args, check=True):
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
 
 
+def _resolve_ref(dest, ref):
+    """The commit `ref` names after a fetch: a remote branch first, then a tag, then a commit.
+
+    A bare branch name would resolve to the local branch, which `git fetch` never
+    moves (and which doesn't exist at all for a non-default branch after a clone).
+    """
+    candidates = [f'refs/remotes/origin/{ref}', f'refs/tags/{ref}']
+    # A bare name that is a local branch would be that stale branch (for example after
+    # its upstream branch was deleted); only accept a bare commit ID or the like.
+    if _git(dest, 'rev-parse', '--verify', '--quiet', f'refs/heads/{ref}', check=False).returncode != 0:
+        candidates.append(ref)
+    for candidate in candidates:
+        result = _git(dest, 'rev-parse', '--verify', '--quiet', f'{candidate}^{{commit}}', check=False)
+        if result.returncode == 0:
+            return result.stdout.strip()
+    raise RuntimeError(f'nvim_config_ref {ref!r} is not a branch, tag or commit of {dest}\'s origin')
+
+
 def _sync_update(dest, ref):
     if ref:
+        # --prune: a branch deleted upstream must not live on as a stale origin/<ref>.
+        _git(dest, 'fetch', '--prune', '--tags', 'origin')
+        _git(dest, 'checkout', '--detach', _resolve_ref(dest, ref))
+        return
+    if _git(dest, 'symbolic-ref', '--quiet', 'HEAD', check=False).returncode != 0:
+        # nvim_config_ref was cleared after pinning: go back to following the default branch.
         _git(dest, 'fetch', 'origin')
-        _git(dest, 'checkout', '--detach', ref)
-    else:
-        _git(dest, 'pull', '--ff-only')
+        default = _git(dest, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD',
+                       check=False).stdout.strip().removeprefix('origin/')
+        if not default:
+            raise RuntimeError(f'{dest} is detached and its origin has no default branch; set nvim_config_ref.')
+        _git(dest, 'checkout', default)
+    _git(dest, 'pull', '--ff-only')
+
+
+def _attached(dest):
+    """Whether HEAD is on a branch (not detached)."""
+    return _git(dest, 'symbolic-ref', '--quiet', 'HEAD', check=False).returncode == 0
 
 
 def _resolve_check_mode_changed(dest, old_head, ref):
+    # A pinned ref detaches HEAD and no ref follows a branch: switching is a change
+    # even when the commit stays the same. The ref itself is checked first, so a typo
+    # fails in plan just as it does in apply.
+    switching = bool(ref) == _attached(dest)
     if ref:
         if re.fullmatch(r'[0-9a-fA-F]{7,40}', ref):
-            return not old_head.lower().startswith(ref.lower())
+            return switching or not old_head.lower().startswith(ref.lower())
         out = _git(
             dest, 'ls-remote', 'origin',
             f'refs/heads/{ref}', f'refs/tags/{ref}', f'refs/tags/{ref}^{{}}',
@@ -79,7 +115,12 @@ def _resolve_check_mode_changed(dest, old_head, ref):
         if not remote_head:
             fallback_line = _git(dest, 'ls-remote', 'origin', ref).stdout.strip()
             remote_head = fallback_line.split()[0] if fallback_line else ''
-        return bool(remote_head and remote_head != old_head)
+        if not remote_head:
+            # Same answer as apply: a ref origin no longer has is an error, not "unchanged".
+            raise RuntimeError(f'nvim_config_ref {ref!r} is not a branch, tag or commit of {dest}\'s origin')
+        return switching or remote_head != old_head
+    if switching:
+        return True
 
     upstream = _git(dest, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}', check=False)
     upstream_name = upstream.stdout.strip() if upstream.returncode == 0 else ''
@@ -101,7 +142,7 @@ def sync_repo(repo_url, dest_dir, *, ref='', check_mode=False):
         dest.parent.mkdir(parents=True, exist_ok=True)
         _git(None, 'clone', repo_url, str(dest))
         if ref:
-            _git(dest, 'checkout', '--detach', ref)
+            _git(dest, 'checkout', '--detach', _resolve_ref(dest, ref))
         head = _git(dest, 'rev-parse', 'HEAD').stdout.strip()
         return {'changed': True, 'merged': False, 'conflicts': 0, 'head': head}
 
@@ -118,6 +159,7 @@ def sync_repo(repo_url, dest_dir, *, ref='', check_mode=False):
         raise RuntimeError(f'Local uncommitted changes in {dest}; commit or stash them before updating.')
 
     old_head = _git(dest, 'rev-parse', 'HEAD').stdout.strip()
+    was_attached = _attached(dest)
     if check_mode:
         changed = _resolve_check_mode_changed(dest, old_head, ref)
         return {'changed': changed, 'merged': False, 'conflicts': 0, 'head': old_head}
@@ -154,7 +196,7 @@ def sync_repo(repo_url, dest_dir, *, ref='', check_mode=False):
         new_head = _git(dest, 'rev-parse', 'HEAD').stdout.strip()
 
     return {
-        'changed': old_head != new_head,
+        'changed': old_head != new_head or was_attached != _attached(dest),
         'merged': merged,
         'conflicts': conflicts,
         'head': new_head,

@@ -16,12 +16,6 @@
     cache_valid_time: 3600
   become: true
 
-- name: Apply safe APT package upgrades
-  ansible.builtin.apt:
-    upgrade: safe
-  become: true
-  when: system_apt_upgrade | bool
-
 - name: Download GitHub CLI APT signing key
   ansible.builtin.get_url:
     url: "{{ pinned_downloads.githubcli_key.url }}"
@@ -31,6 +25,7 @@
     group: root
     mode: "0644"
   become: true
+  notify: Update system APT cache
 
 - name: Remove legacy GitHub CLI APT source list
   ansible.builtin.file:
@@ -55,6 +50,15 @@
   become: true
   notify: Update system APT cache
 
+- name: Limit the github-cli APT repository to its own packages
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: pop-github-cli
+    apt_origin_pin_origin: cli.github.com
+    apt_origin_pin_packages:
+      - gh
+
 - name: Flush system handlers before installing GitHub CLI
   ansible.builtin.meta: flush_handlers
 
@@ -65,6 +69,8 @@
 
 - name: Install GitHub CLI package
   ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'gh' not in (workstation_installed_packages | default([])) }}"
     name: gh
     state: present
   become: true
@@ -79,6 +85,17 @@
     - dialout
     - plugdev
   become: true
+  register: system_device_groups
+
+# In check mode a missing group is only "would create", and the user module
+# would then fail on it, so plan reports the membership change instead.
+- name: Report device group membership that would be added in check mode
+  ansible.builtin.debug:
+    msg: "Would add {{ workstation_user }} to dialout and plugdev"
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - system_device_groups is changed
 
 - name: Add workstation user to dialout and plugdev groups
   ansible.builtin.user:
@@ -88,6 +105,7 @@
       - plugdev
     append: true
   become: true
+  when: not (ansible_check_mode and system_device_groups is changed)
 
 - name: Ensure systemd journald drop-in directory exists
   ansible.builtin.file:
@@ -116,7 +134,9 @@
     group: root
     mode: "0644"
   become: true
-  notify: Reload udev rules
+  notify:
+    - Reload udev rules
+    - Apply udev rules to NVMe devices
   when: install_samsung_970_evo_nvme_rule | bool
 
 - name: Check whether UFW binary is installed

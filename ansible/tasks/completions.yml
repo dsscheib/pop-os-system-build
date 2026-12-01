@@ -10,7 +10,7 @@
         workstation_local_bin,
         workstation_home ~ '/.local/share/mise/shims',
         workstation_home ~ '/.cargo/bin',
-        ansible_facts['env'].PATH | default('/usr/bin:/bin'),
+        workstation_system_path,
       ] | join(':') }}
   block:
     - name: Ensure shell completion directories exist
@@ -59,9 +59,10 @@
           dest: "{{ workstation_home }}/.config/fish/completions/codex.fish"
       register: ai_agents_codex_completions
       changed_when: false
+      # Read-only: run it in plan too, so the install below can report a real diff.
+      check_mode: false
       when:
         - ai_agents_tool_paths.codex | length > 0
-        - not ansible_check_mode
 
     - name: Install generated Codex shell completions
       ansible.builtin.copy:
@@ -71,7 +72,7 @@
       loop: "{{ ai_agents_codex_completions.results | default([]) }}"
       when:
         - ai_agents_tool_paths.codex | length > 0
-        - not ansible_check_mode
+        - not ansible_check_mode or (item.item.dest | dirname) is directory
         - item.stdout is defined
 
     - name: Generate Herdr shell completions
@@ -89,9 +90,10 @@
           dest: "{{ workstation_home }}/.config/fish/completions/herdr.fish"
       register: ai_agents_herdr_completions
       changed_when: false
+      # Read-only: run it in plan too, so the install below can report a real diff.
+      check_mode: false
       when:
         - ai_agents_tool_paths.herdr | length > 0
-        - not ansible_check_mode
 
     - name: Install generated Herdr shell completions
       ansible.builtin.copy:
@@ -101,7 +103,7 @@
       loop: "{{ ai_agents_herdr_completions.results | default([]) }}"
       when:
         - ai_agents_tool_paths.herdr | length > 0
-        - not ansible_check_mode
+        - not ansible_check_mode or (item.item.dest | dirname) is directory
         - item.stdout is defined
 
     - name: Generate Rustup shell completions
@@ -119,9 +121,10 @@
           dest: "{{ workstation_home }}/.config/fish/completions/rustup.fish"
       register: ai_agents_rustup_completions
       changed_when: false
+      # Read-only: run it in plan too, so the install below can report a real diff.
+      check_mode: false
       when:
         - ai_agents_tool_paths.rustup | length > 0
-        - not ansible_check_mode
 
     - name: Install generated Rustup shell completions
       ansible.builtin.copy:
@@ -131,7 +134,7 @@
       loop: "{{ ai_agents_rustup_completions.results | default([]) }}"
       when:
         - ai_agents_tool_paths.rustup | length > 0
-        - not ansible_check_mode
+        - not ansible_check_mode or (item.item.dest | dirname) is directory
         - item.stdout is defined
 
     - name: Generate Cargo shell completions
@@ -148,9 +151,10 @@
           dest: "{{ workstation_home }}/.zsh/completion/_cargo"
       register: ai_agents_cargo_completions
       changed_when: false
+      # Read-only: run it in plan too, so the install below can report a real diff.
+      check_mode: false
       when:
         - ai_agents_tool_paths.rustup | length > 0
-        - not ansible_check_mode
 
     - name: Install generated Cargo shell completions
       ansible.builtin.copy:
@@ -160,5 +164,5 @@
       loop: "{{ ai_agents_cargo_completions.results | default([]) }}"
       when:
         - ai_agents_tool_paths.rustup | length > 0
-        - not ansible_check_mode
+        - not ansible_check_mode or (item.item.dest | dirname) is directory
         - item.stdout is defined

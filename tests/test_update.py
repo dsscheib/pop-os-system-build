@@ -87,6 +87,16 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 2)
         self.assertIn('Unknown step: bogus', bad.stderr)
 
+    def test_empty_step_lists_are_refused_before_anything_runs(self):
+        self.stub('sudo', 'exec "$@"')
+        self.stub('apt-get')
+        for option in ('--only', '--skip'):
+            with self.subTest(option=option):
+                result = self.run_update(option, '')
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f'{option} needs a list of steps', result.stderr)
+                self.assertEqual(self.calls(), [])
+
     def test_tmux_updates_plugins_with_tpm(self):
         tpm = self.home / '.local/share/tmux/plugins/tpm/bin'
         tpm.mkdir(parents=True)
@@ -150,10 +160,10 @@ class UpdateScriptTests(unittest.TestCase):
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'chezmoi re-add {config}/config.toml {config}/mise.lock', self.calls())
-        # New version folders and deleted old ones are both captured.
-        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py', self.calls())
+        # New version folders and deleted old ones are both captured (with one commit hint, below).
+        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py --no-hint', self.calls())
         output = result.stdout + result.stderr
-        self.assertIn('chezmoi git -- add dot_config/mise', output)  # Hint stages new lock folders...
+        self.assertIn("chezmoi git -- commit -m 'Bump Mise tools' -- dot_config/mise", output)  # Hint commits lock folders...
         self.assertNotIn('add -A', output)  # ...but never stray unencrypted files elsewhere.
 
     def dotfiles_repo(self, behind):
@@ -253,6 +263,40 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
         self.assertLess(calls.index('chezmoi update'), calls.index('mise upgrade --bump npm:@github/copilot'))
+
+    def test_ai_step_reads_only_real_tools_entries(self):
+        config = self.home / '.config/mise'
+        config.mkdir(parents=True)
+        (config / 'config.toml').write_text(
+            '[settings]\n"npm:@github/copilot" = "not a tool"\n'
+            '[tools] # pinned versions\n'                   # A comment after the header is valid TOML.
+            '# "npm:@openai/codex" = "0.172.0"\n'           # Commented out: not configured.
+            "'npm:@github/copilot' = '1.0.117'\n")         # Single-quoted keys are valid TOML.
+        (config / 'mise.lock').write_text('')
+        self.stub('mise')
+        self.stub('chezmoi')
+        self.stub('python3')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('mise upgrade --bump npm:@github/copilot', self.calls())
+
+    def test_agy_still_updates_when_the_dotfiles_cannot_be_pulled(self):
+        self.mise_config(['npm:@openai/codex'])
+        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_update='exit 1')
+        self.stub('agy')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 1)  # Still reported: Codex wasn't bumped.
+        self.assertIn('agy update', self.calls())
+        self.assertFalse(any(c.startswith('mise upgrade') for c in self.calls()))
+
+    def test_no_dotfiles_pull_without_ai_tools_to_bump(self):
+        self.mise_config(['node'])
+        self.bump_stubs(self.dotfiles_repo(behind=1))
+        self.stub('agy')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('chezmoi update', self.calls())
+        self.assertIn('agy update', self.calls())
 
     def test_ai_step_skips_without_ai_tools(self):
         self.mise_config(['node'])

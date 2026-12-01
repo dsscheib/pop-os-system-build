@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import os
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'scripts'))
@@ -23,6 +25,11 @@ def _git(cwd, *args):
 
 class MergeLazyLockTests(unittest.TestCase):
     def setUp(self):
+        # Inherited GIT_DIR, GIT_INDEX_FILE and the like would point git elsewhere.
+        git_patch = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
+                                    clear=True)
+        git_patch.start()
+        self.addCleanup(git_patch.stop)
         self.temp = tempfile.TemporaryDirectory(prefix='pop-lazylock-test-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -141,9 +148,66 @@ class MergeLazyLockTests(unittest.TestCase):
         local_text = mll.format_lazy_lock({'a': {'commit': 'local-edit'}})
         (dest / 'lazy-lock.json').write_text(local_text)
 
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(RuntimeError):
             mll.sync_repo(str(remote), str(dest), ref='nonexistent-ref')
         self.assertEqual((dest / 'lazy-lock.json').read_text(), local_text)
+
+    def test_branch_ref_follows_the_remote_branch_and_clearing_it_returns_to_default(self):
+        remote = self.root / 'remote.git'
+        work = self.root / 'work'
+        subprocess.run(['git', 'init', '--bare', '-b', 'main', str(remote)], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', str(remote), str(work)], check=True, capture_output=True)
+        _git(work, 'config', 'user.name', 'Test')
+        _git(work, 'config', 'user.email', 'test@example.com')
+        (work / 'lazy-lock.json').write_text(mll.format_lazy_lock({'a': {'commit': 'c1'}}))
+        _git(work, 'add', 'lazy-lock.json')
+        _git(work, 'commit', '-m', 'c1')
+        _git(work, 'push', 'origin', 'main')
+        _git(work, 'checkout', '-b', 'v6')
+        _git(work, 'commit', '--allow-empty', '-m', 'v6 c1')
+        _git(work, 'push', 'origin', 'v6')
+
+        # A non-default branch works on the first clone (no local branch exists yet).
+        dest = self.root / 'nvim'
+        first = mll.sync_repo(str(remote), str(dest), ref='v6')
+        self.assertEqual(first['head'], _git(work, 'rev-parse', 'HEAD').stdout.strip())
+
+        # When the branch moves upstream, plan says so and apply follows it.
+        _git(work, 'commit', '--allow-empty', '-m', 'v6 c2')
+        _git(work, 'push', 'origin', 'v6')
+        upstream = _git(work, 'rev-parse', 'HEAD').stdout.strip()
+        self.assertTrue(mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)['changed'])
+        moved = mll.sync_repo(str(remote), str(dest), ref='v6')
+        self.assertEqual((moved['changed'], moved['head']), (True, upstream))
+        self.assertFalse(mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)['changed'])
+
+        # Clearing the ref goes back to following main.
+        self.assertTrue(mll.sync_repo(str(remote), str(dest), check_mode=True)['changed'])
+        back_preview = mll.sync_repo(str(remote), str(dest))
+        # On a normal branch checkout, a typo in the ref fails plan just as it fails apply.
+        with self.assertRaises(RuntimeError):
+            mll.sync_repo(str(remote), str(dest), ref='no-such-branch', check_mode=True)
+        self.assertEqual(back_preview['head'], _git(work, 'rev-parse', 'main').stdout.strip())
+        back = mll.sync_repo(str(remote), str(dest))
+        self.assertEqual(back['head'], _git(work, 'rev-parse', 'main').stdout.strip())
+        self.assertEqual(_git(dest, 'symbolic-ref', '--short', 'HEAD').stdout.strip(), 'main')
+
+        # Pinning main's own commit by name still detaches, which is a change even at the same commit.
+        self.assertTrue(mll.sync_repo(str(remote), str(dest), ref='main', check_mode=True)['changed'])
+        pinned = mll.sync_repo(str(remote), str(dest), ref='main')
+        self.assertTrue(pinned['changed'])
+        self.assertEqual(pinned['head'], back['head'])
+
+        # A branch deleted upstream is an error, not a stale checkout, even if a local
+        # branch of that name exists.
+        _git(dest, 'branch', 'v6', 'HEAD')
+        _git(work, 'push', 'origin', '--delete', 'v6')
+        with self.assertRaises(RuntimeError):
+            mll.sync_repo(str(remote), str(dest), ref='v6')
+        # plan gives the same answer instead of reporting "unchanged".
+        mll.sync_repo(str(remote), str(dest), ref=back['head'])  # Pinned and detached at a commit.
+        with self.assertRaises(RuntimeError):
+            mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)
 
     def test_check_mode_handles_commit_sha_annotated_tag_and_non_default_branch(self):
         remote = self.root / 'remote.git'

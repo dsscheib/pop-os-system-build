@@ -2,27 +2,24 @@
 - name: Check subordinate UID and GID ranges for workstation user
   ansible.builtin.command:
     argv:
-      - grep
-      - -q
-      - "^{{ workstation_user }}:"
-      - "{{ item }}"
-  loop:
-    - /etc/subuid
-    - /etc/subgid
-  register: containers_subid_checks
+      - python3
+      - "{{ repo_root }}/scripts/subid_range.py"
+      - "{{ workstation_user }}"
+  register: containers_subid_check
   changed_when: false
   check_mode: false
-  failed_when: false
 
+# Enough IDs, and none shared with another account (overlapping ranges let one
+# user's containers reach the other's files). The suggested range is free here.
 - name: Assert subordinate ID ranges are configured for rootless Podman
+  vars:
+    containers_subid: "{{ containers_subid_check.stdout | from_json }}"
   ansible.builtin.assert:
     that:
-      - containers_subid_checks.results[0].rc == 0
-      - containers_subid_checks.results[1].rc == 0
+      - containers_subid.ok
     fail_msg: >-
-      Rootless Podman needs subordinate IDs for {{ workstation_user }} in
-      /etc/subuid and /etc/subgid. Run:
-      sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 {{ workstation_user }}
+      Rootless Podman needs its own subordinate IDs for {{ workstation_user }}:
+      {{ containers_subid.problems | join('; ') }}. Run: {{ containers_subid.command }}
 
 - name: Install rootless Podman packages
   ansible.builtin.apt:
@@ -74,6 +71,18 @@
     state: directory
     mode: "u+rwx,g+rx,o+rx"
 
+# In plan on a fresh machine the package step above only simulates installing
+# Podman, so check it is really there before running it.
+- name: Check whether Podman is installed
+  ansible.builtin.command:
+    argv:
+      - which
+      - podman
+  register: containers_podman_which
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 - name: Generate Podman Fish completions
   ansible.builtin.command:
     argv:
@@ -82,11 +91,15 @@
       - fish
   register: containers_podman_fish_completion
   changed_when: false
-  when: not ansible_check_mode
+  # Read-only: run it in plan too, so the install below can report a real diff.
+  check_mode: false
+  when: containers_podman_which.rc == 0
 
 - name: Install Podman Fish completions
   ansible.builtin.copy:
     content: "{{ containers_podman_fish_completion.stdout }}\n"
     dest: "{{ workstation_home }}/.config/fish/completions/podman.fish"
     mode: "0644"
-  when: not ansible_check_mode
+  when:
+    - containers_podman_fish_completion.stdout is defined
+    - not ansible_check_mode or (workstation_home ~ '/.config/fish/completions') is directory

@@ -27,6 +27,13 @@ SWAP = '/swap/hibernate.swap'
 HIBERNATE_DELAY = '1h'
 INITRAMFS_TOOLS_RESUME = '/usr/share/initramfs-tools/scripts/local-premount/resume'
 INITRAMFS_TOOLS_CONF = '/etc/initramfs-tools/conf.d/resume'
+# mkinitramfs sources every file in conf.d, not just *.conf, so a backup kept
+# beside the original would be read after it and undo RESUME=. Back those up here.
+BACKUP_DIR = '/var/backups/pop-hibernation'
+SOURCED_DIRS = ('/etc/initramfs-tools/conf.d/',)
+# Present from the moment the initramfs needs rebuilding until a rebuilt image is
+# verified, so a failed or interrupted rebuild is retried on the next run.
+REBUILD_PENDING = f'{BACKUP_DIR}/initramfs-rebuild-pending'
 DRACUT_MODULES = '/usr/lib/dracut/modules.d'
 # dracut leaves its resume module out of host-only images unless resume= was
 # already on the running kernel's command line; always include it.
@@ -252,14 +259,43 @@ class Hibernation:
     def run(self, *args):
         return subprocess.run(args, check=True, text=True, capture_output=True).stdout.strip()
 
-    def write(self, name, text, mode=0o644, backup=True):
+    def backup_path(self, name):
+        """Where the first copy of `name` is kept before this script changes it."""
+        path = self.path(name)
+        if name.startswith(SOURCED_DIRS):
+            return self.path(BACKUP_DIR) / (path.name + '.pre-hibernation')
+        return path.with_name(path.name + '.pre-hibernation')
+
+    def move_sourced_backups(self):
+        """Move backups that older versions left inside a sourced directory to BACKUP_DIR."""
+        for name in (INITRAMFS_TOOLS_CONF,):
+            stale = self.path(name + '.pre-hibernation')
+            if stale.is_file() and not stale.is_symlink():
+                target = self.backup_path(name)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if target.exists():
+                    stale.unlink()
+                else:
+                    shutil.move(stale, target)
+
+    def mark_rebuild_pending(self):
+        pending = self.path(REBUILD_PENDING)
+        pending.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        pending.touch()
+
+    def write(self, name, text, mode=0o644, backup=True, boot=False):
+        """Write `name`; boot=True for files the initramfs or boot entry is built from."""
         path = self.path(name)
         if path.is_symlink():
             raise ValueError(f'Refusing to replace symlink: {name}')
         if path.exists() and path.read_text() == text and (path.stat().st_mode & 0o777) == mode:
             return False
-        copy = path.with_name(path.name + '.pre-hibernation')
+        if boot:
+            # Before the change, so a run that stops anywhere after it still rebuilds.
+            self.mark_rebuild_pending()
+        copy = self.backup_path(name)
         if backup and path.exists() and not copy.exists():
+            copy.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             shutil.copy2(path, copy)
         atomic_text(path, text, mode)
         return True
@@ -458,9 +494,13 @@ class Hibernation:
         fstab_changed = self.write('/etc/fstab', self.fstab)
         self.run('findmnt', '--verify', '--tab-file', str(self.path('/etc/fstab')))
         if self.initramfs == 'dracut':
-            resume_changed = self.write(DRACUT_CONF, DRACUT_CONF_TEXT)
+            resume_changed = self.write(DRACUT_CONF, DRACUT_CONF_TEXT, boot=True)
         else:
-            resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n')
+            if self.path(INITRAMFS_TOOLS_CONF + '.pre-hibernation').exists():
+                # The current initramfs carries that stale override: rebuild until it's gone.
+                self.mark_rebuild_pending()
+            self.move_sourced_backups()
+            resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n', boot=True)
         # The lid uses suspend-then-hibernate: suspend first, hibernate after
         # HIBERNATE_DELAY. If hibernation fails, the machine stays suspended
         # instead of staying awake.
@@ -486,13 +526,16 @@ class Hibernation:
         hook_changed = self.write(S2H_HOOK, S2H_HOOK_TEXT, mode=0o755, backup=False)
         # Retain unrelated options and replace old resume/noresume parameters.
         self.config.setdefault('user', {})['kernel_options'] = resume_options(self.config, self.uuid, offset)
-        kernelstub_changed = self.write('/etc/kernelstub/configuration', json.dumps(self.config, indent=2) + '\n')
-        if resume_changed or kernelstub_changed or not self._boot_entry_valid(offset):
+        kernelstub_changed = self.write('/etc/kernelstub/configuration', json.dumps(self.config, indent=2) + '\n',
+                                        boot=True)
+        pending = self.path(REBUILD_PENDING)
+        if pending.exists() or kernelstub_changed or not self._boot_entry_valid(offset):
             boot_changed = True
             self.run('update-initramfs', '-u', '-k', 'all')
             # Refresh the ESP only after the new initramfs images have been built.
             self.run('kernelstub', '-e', '/boot/efi', '-l', '-f')
             self._verify_boot_entry(offset)
+            pending.unlink(missing_ok=True)
         else:
             boot_changed = False
         # Install lid policy only after validating the persistent resume setup.

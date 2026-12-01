@@ -28,7 +28,10 @@
       - --reload-rules
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"
 
 - name: Trigger USB udev rules for desktop devices
   ansible.builtin.command:
@@ -39,7 +42,10 @@
   listen: Reload desktop udev rules
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"
 
 # Applies the cosmic-swipe uaccess rule to touchpads already present, so logind grants the
 # desktop user its ACL without a reboot. The daemon retries until the touchpad is readable.
@@ -51,7 +57,10 @@
       - --reload-rules
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"
 
 - name: Trigger input udev rules for touchpads
   ansible.builtin.command:
@@ -63,7 +72,10 @@
   listen: Reload touchpad udev rules
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"
 
 - name: Restart cosmic-swipe
   ansible.builtin.systemd_service:

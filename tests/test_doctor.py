@@ -2,6 +2,7 @@
 import importlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -17,12 +18,19 @@ Problem = doctor.Problem
 
 
 class DoctorTests(unittest.TestCase):
+    def setUp(self):
+        # Never ask the real capture script about the real home folder.
+        patcher = mock.patch.object(doctor.chezmoi_conflicts, '_CAPTURE_PLAN', [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_returning(self, code, out):
         return mock.patch.object(doctor, 'run', return_value=(code, out))
 
     def test_chezmoi_files_that_would_stop_apply_are_fixes_and_waiting_ones_tips(self):
         status = 'MM .bashrc\n M .config/new\n R run_script.sh\n'
         with self.run_returning(0, status), \
+                mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
                 mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
             problems = doctor.check_chezmoi_apply()
         self.assertEqual(len(problems), 2)
@@ -30,6 +38,30 @@ class DoctorTests(unittest.TestCase):
         self.assertIn('chezmoi apply --force ~/.bashrc', problems[0].fix)
         self.assertFalse(problems[1].blocking)
         self.assertEqual('1 dotfile change not applied yet:\n      - ~/.config/new', problems[1].summary)
+
+    def test_captured_files_are_a_tip_pointing_at_update_not_a_force(self):
+        status = 'MM .claude/projects/-home-me-repo/memory/MEMORY.md\nMM .bashrc\n'
+        home = Path(os.environ['HOME'])
+        with self.run_returning(0, status), \
+                mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
+                mock.patch.object(doctor.chezmoi_conflicts, '_CAPTURE_PLAN',
+                                  [home / '.claude/projects/-home-me-repo/memory/MEMORY.md']), \
+                mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
+            problems = doctor.check_chezmoi_apply()
+        fix, tip = problems
+        self.assertTrue(fix.blocking)
+        self.assertIn('~/.bashrc', fix.summary)
+        self.assertFalse(tip.blocking)
+        self.assertIn('MEMORY.md', tip.summary)
+        self.assertIn('update --only dotfiles', tip.fix)
+        self.assertNotIn('--force', tip.fix)
+
+    def test_a_failed_chezmoi_status_is_not_reported_as_applied(self):
+        with mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
+                self.run_returning(1, ''):
+            (problem,) = doctor.check_chezmoi_apply()
+        self.assertIn("Couldn't check whether your dotfiles are applied", problem.summary)
+        self.assertTrue(problem.blocking)
 
     def test_reboot_flag_names_the_packages(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -46,8 +78,15 @@ class DoctorTests(unittest.TestCase):
             (problem,) = doctor.check_firmware()
         self.assertIn('UEFI dbx', problem.summary)
         self.assertNotIn('SSD', problem.summary)
-        with self.run_returning(None, ''):
-            self.assertEqual(doctor.check_firmware(), [])  # fwupdmgr isn't installed.
+        with self.run_returning(None, ''), self.assertRaisesRegex(doctor.NotChecked, 'not installed'):
+            doctor.check_firmware()
+        with self.run_returning(0, 'not json'), self.assertRaises(doctor.NotChecked):
+            doctor.check_firmware()
+        with self.run_returning(1, '{"Error": {"Message": "daemon not running"}}'), self.assertRaises(doctor.NotChecked):
+            doctor.check_firmware()
+        with mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=None), \
+                self.assertRaises(doctor.NotChecked):
+            doctor.check_chezmoi_apply()
 
     def test_dev_tools_report_uses_mise_json(self):
         with self.run_returning(0, json.dumps({'node': {}})):
@@ -85,6 +124,18 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('FIX Area: broken', out)
         self.assertIn('-> mend it', out)
+
+    def test_checks_that_cannot_run_are_never_reported_as_fine(self):
+        def cannot():
+            raise doctor.NotChecked('fwupdmgr gave no answer within 120 seconds')
+        code, out = self.run_main([('Firmware', 'No firmware updates', cannot)])
+        self.assertEqual(code, 0)
+        self.assertIn('--  Firmware: not checked (fwupdmgr gave no answer', out)
+        self.assertNotIn('No firmware updates', out)
+        self.assertNotIn('Everything is in order', out)
+        with mock.patch.object(doctor.subprocess, 'run', side_effect=doctor.subprocess.TimeoutExpired('x', 1)), \
+                self.assertRaises(doctor.NotChecked):
+            doctor.run('fwupdmgr')
 
     def test_a_crashing_check_does_not_hide_the_others(self):
         def crash():

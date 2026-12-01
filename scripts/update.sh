@@ -69,8 +69,9 @@ parse_args() {
     case $1 in
       -y|--yes) ASSUME_YES=1 ;;
       --bump-mise) BUMP_MISE=1 ;;
-      --skip) [[ $# -ge 2 ]] || die "--skip needs a list of steps"; skip=$2; shift ;;
-      --only) [[ $# -ge 2 ]] || die "--only needs a list of steps"; only=$2; shift ;;
+      # An empty list is refused, not read as "no filter": `--only "$UNSET"` must not run every step.
+      --skip) [[ $# -ge 2 && -n $2 ]] || die "--skip needs a list of steps"; skip=$2; shift ;;
+      --only) [[ $# -ge 2 && -n $2 ]] || die "--only needs a list of steps"; only=$2; shift ;;
       -h|--help) usage; exit 0 ;;
       *) usage >&2; die "Unknown argument: $1" ;;
     esac
@@ -208,41 +209,80 @@ save_mise_to_dotfiles() {
   capture_dotfiles "$@" || return 1
 }
 
+# Print the tool names under [tools] in a Mise config. Commented-out lines and
+# other tables don't count; keys may be bare, "double" or 'single' quoted.
+mise_config_tools() {
+  local line section=""
+  local re_table='^[[:space:]]*\[([^]]+)\][[:space:]]*(#.*)?$'
+  local re_double='^[[:space:]]*"([^"]+)"[[:space:]]*='
+  local re_single="^[[:space:]]*'([^']+)'[[:space:]]*="
+  local re_bare='^[[:space:]]*([A-Za-z0-9_.-]+)[[:space:]]*='
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ $re_table ]]; then section=${BASH_REMATCH[1]}; continue; fi
+    [[ $section == tools ]] || continue
+    if [[ $line =~ $re_double || $line =~ $re_single || $line =~ $re_bare ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+    fi
+  done < "$1"
+}
+
+# Print the AI tools (AI_MISE_TOOLS) that this Mise config pins.
+ai_tools_in() {
+  local tool
+  local -a configured=()
+  mapfile -t configured < <(mise_config_tools "$1")
+  for tool in "${AI_MISE_TOOLS[@]}"; do
+    [[ " ${configured[*]} " == *" $tool "* ]] && printf '%s\n' "$tool"
+  done
+}
+
 step_ai() {
-  local tool config="$HOME/.config/mise/config.toml" rc=0 ran=0
+  local config="$HOME/.config/mise/config.toml" rc=0 ran=0 failed=0
   local -a tools=()
   if command -v mise >/dev/null && [[ -f $config ]]; then
-    for tool in "${AI_MISE_TOOLS[@]}"; do
-      [[ $(<"$config") == *"\"$tool\""* ]] && tools+=("$tool")
-    done
+    mapfile -t tools < <(ai_tools_in "$config")
   fi
   if (( ${#tools[@]} > 0 )); then
     ran=1
-    # Pull first, so two machines don't both commit the same bump.
-    sync_dotfiles_before_bump || return 1
-    (cd "$HOME" && mise upgrade --bump "${tools[@]}") || return 1
-    # The dotfiles step offers to commit and push the result.
-    save_mise_to_dotfiles --no-hint || rc=$?
-    (( rc == 0 || rc == 3 )) || return 1
+    # Pull first, so two machines don't both commit the same bump; then read the
+    # list again, because the pull can change it.
+    if sync_dotfiles_before_bump; then
+      mapfile -t tools < <(ai_tools_in "$config")
+      if (( ${#tools[@]} > 0 )); then
+        if (cd "$HOME" && mise upgrade --bump "${tools[@]}"); then
+          # The dotfiles step offers to commit and push the result.
+          save_mise_to_dotfiles --no-hint || rc=$?
+          (( rc == 0 || rc == 3 )) || failed=1
+        else
+          failed=1
+        fi
+      fi
+    else
+      log_warn "Codex and Copilot weren't bumped, because your dotfiles couldn't be brought up to date first."
+      failed=1
+    fi
   fi
-  # Antigravity updates itself; this just makes it current now rather than on its next run.
+  # Antigravity updates itself; this makes it current now rather than on its next run.
+  # It doesn't depend on the dotfiles, so a problem above doesn't stop it.
   if command -v agy >/dev/null; then
     ran=1
-    agy update || return 1
+    agy update || failed=1
   fi
+  (( ! failed )) || return 1
   (( ran )) || return 3
 }
 
 bump_mise_tools() {
   local rc=0
   (cd "$HOME" && mise upgrade --bump) || return 1
-  save_mise_to_dotfiles || rc=$?
+  # This prints its own commit hint below (for dot_config/mise), so skip capture's.
+  save_mise_to_dotfiles --no-hint || rc=$?
   (( rc != 3 )) || return 0
   (( rc == 0 )) || return 1
   chezmoi git -- status --short || true
   # Stage only the Mise folder: `add -A` would also commit any stray unencrypted file in the
   # dotfiles source, such as a secret added without --encrypt.
-  log_info "Review, then commit and push your dotfiles: chezmoi git -- add dot_config/mise && chezmoi git -- commit -m 'Bump Mise tools' && chezmoi git -- push (this stages new locks/ folders too)"
+  log_info "Review, then commit and push your dotfiles: chezmoi git -- add --all -- dot_config/mise && chezmoi git -- commit -m 'Bump Mise tools' -- dot_config/mise && chezmoi git -- push (this takes new and deleted locks/ folders too, and nothing outside dot_config/mise)"
 }
 
 capture_dotfiles() {

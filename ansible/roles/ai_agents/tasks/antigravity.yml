@@ -126,6 +126,18 @@
     - not ai_agents_agy_stat.stat.exists
     - not ai_agents_agy_keep_active | bool
 
+# Check the new release runs before switching to it, so a broken binary never
+# replaces the working one.
+- name: Verify the pinned Antigravity CLI runs before switching to it
+  ansible.builtin.command:
+    argv:
+      - "{{ ai_agents_agy_version_dir }}/antigravity"
+      - --version
+  changed_when: false
+  when:
+    - not ai_agents_agy_keep_active | bool
+    - not ansible_check_mode
+
 - name: Link active Antigravity CLI directory
   ansible.builtin.file:
     src: "{{ ai_agents_agy_version_dir }}"
@@ -135,16 +147,6 @@
   when:
     - not ai_agents_agy_keep_active | bool
     - not ansible_check_mode or ai_agents_agy_stat.stat.exists
-
-- name: Prune superseded Antigravity CLI versions
-  ansible.builtin.import_role:
-    name: prune_versions
-  vars:
-    prune_versions_dir: "{{ ai_agents_agy_versions }}"
-    # Keep whichever version agy runs from: the pin, or a self-updated one kept above.
-    prune_versions_keep: >-
-      {{ ai_agents_agy_link_stat.stat.lnk_source | basename
-         if ai_agents_agy_keep_active | bool else pinned_downloads.antigravity_cli.version }}
 
 - name: Install agy launcher in ~/.local/bin
   ansible.builtin.copy:
@@ -162,6 +164,17 @@
       - --version
   changed_when: false
   when: not ansible_check_mode
+
+# Only after the launcher runs from the active version.
+- name: Prune superseded Antigravity CLI versions
+  ansible.builtin.import_role:
+    name: prune_versions
+  vars:
+    prune_versions_dir: "{{ ai_agents_agy_versions }}"
+    # Keep whichever version agy runs from: the pin, or a self-updated one kept above.
+    prune_versions_keep: >-
+      {{ ai_agents_agy_link_stat.stat.lnk_source | basename
+         if ai_agents_agy_keep_active | bool else pinned_downloads.antigravity_cli.version }}
 
 - name: Apply Antigravity destructive-git ask guardrails
   ansible.builtin.command:

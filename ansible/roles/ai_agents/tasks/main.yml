@@ -31,6 +31,7 @@
         group: root
         mode: "0644"
       become: true
+      notify: Update ai_agents APT cache
 
     - name: Remove legacy Claude Code APT source list
       ansible.builtin.file:
@@ -55,6 +56,15 @@
       become: true
       notify: Update ai_agents APT cache
 
+    - name: Limit the claude-code APT repository to its own packages
+      ansible.builtin.import_role:
+        name: apt_origin_pin
+      vars:
+        apt_origin_pin_name: pop-claude-code
+        apt_origin_pin_origin: downloads.claude.ai
+        apt_origin_pin_packages:
+          - claude-code
+
     - name: Flush ai_agents handlers before installing Claude Code
       ansible.builtin.meta: flush_handlers
 
@@ -65,6 +75,8 @@
 
     - name: Install claude-code package
       ansible.builtin.apt:
+        # A source written by an interrupted run never got its package list: refresh first.
+        update_cache: "{{ 'claude-code' not in (workstation_installed_packages | default([])) }}"
         name: claude-code
         state: present
       become: true

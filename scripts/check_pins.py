@@ -74,6 +74,8 @@ PINS = [
     Pin('kicad-python', 'default', 'kicad_python_version', ('pypi', 'kicad-python')),
     Pin('tpm', 'default', 'tpm_commit', ('commit', 'tmux-plugins/tpm')),
     Pin('snapper-rollback', 'default', 'snapper_rollback_commit', ('commit', 'jrabinow/snapper-rollback')),
+    Pin('chezmoi-bootstrap', 'default', 'chezmoi_bootstrap_version',
+        ('github', 'twpayne/chezmoi', r'^chezmoi_[0-9.]+_linux_amd64\.tar\.gz$')),
     Pin('llvm', 'default', 'llvm_version', ('llvm',), bumpable=False,
         note='apt.llvm.org also carries pre-release branches; confirm the new major is released '
              '(releases.llvm.org), then set llvm_version in 00-defaults.yml'),
@@ -521,7 +523,7 @@ def report(root, pins, lookup_fn=lookup, out=sys.stdout):
     return rows
 
 
-def bump_named(root, names, lookup_fn=lookup, fetch=download, out=sys.stdout):
+def bump_named(root, names, lookup_fn=lookup, fetch=download, out=sys.stdout, known=None):
     by_name = {pin.name: pin for pin in PINS}
     unknown = [name for name in names if name not in by_name]
     if unknown:
@@ -538,7 +540,8 @@ def bump_named(root, names, lookup_fn=lookup, fetch=download, out=sys.stdout):
             failures += 1
             continue
         try:
-            info = lookup_fn(pin, current)
+            # Reuse a lookup already made (--bump-all), halving GitHub API calls.
+            info = (known or {}).get(name) or lookup_fn(pin, current)
             if info['version'] == current:
                 print(f'{name}: already up to date ({short(current)})', file=out)
                 continue
@@ -569,12 +572,21 @@ def main(argv=None):
     if args.bump:
         return 1 if bump_named(ROOT, args.bump) else 0
     if args.bump_all:
-        names = [pin.name for pin, _, info, status in check(ROOT, PINS)
+        results = list(check(ROOT, PINS))
+        names = [pin.name for pin, _, _, status in results
                  if pin.bumpable and status.startswith('update available')]
+        failed = [pin.name for pin, _, _, status in results if status.startswith('check failed')]
+        for pin, _, _, status in results:
+            if status.startswith('check failed'):
+                print(f'{pin.name}: {status}')
         if not names:
+            if failed:
+                print(f"Couldn't check {', '.join(failed)}, so they may be out of date. Nothing was bumped.")
+                return 1
             print('Every automatically bumpable pin is up to date.')
             return 0
-        return 1 if bump_named(ROOT, names) else 0
+        known = {pin.name: info for pin, _, info, _ in results if info}
+        return 1 if bump_named(ROOT, names, known=known) or failed else 0
     report(ROOT, PINS)
     return 0
 

@@ -1,99 +1,5 @@
 ---
-- name: Check root filesystem type
-  ansible.builtin.command:
-    argv:
-      - findmnt
-      - -n
-      - -o
-      - FSTYPE
-      - --mountpoint
-      - /
-  register: snapper_root_fstype
-  changed_when: false
-  check_mode: false
-
-- name: Check root subvolume mount
-  ansible.builtin.command:
-    argv:
-      - findmnt
-      - -n
-      - -o
-      - FSROOT
-      - --mountpoint
-      - /
-  register: snapper_root_fsroot
-  changed_when: false
-  check_mode: false
-
-- name: Check snapshot mount filesystem type
-  ansible.builtin.command:
-    argv:
-      - findmnt
-      - -n
-      - -o
-      - FSTYPE
-      - --mountpoint
-      - /.snapshots
-  register: snapper_snapshots_fstype
-  changed_when: false
-  check_mode: false
-
-- name: Check snapshot subvolume mount
-  ansible.builtin.command:
-    argv:
-      - findmnt
-      - -n
-      - -o
-      - FSROOT
-      - --mountpoint
-      - /.snapshots
-  register: snapper_snapshots_fsroot
-  changed_when: false
-  check_mode: false
-
-- name: Check root filesystem UUID
-  ansible.builtin.command:
-    argv:
-      - findmnt
-      - -n
-      - -o
-      - UUID
-      - --mountpoint
-      - /
-  register: snapper_root_uuid_cmd
-  changed_when: false
-  check_mode: false
-
-- name: Check snapshot filesystem UUID
-  ansible.builtin.command:
-    argv:
-      - findmnt
-      - -n
-      - -o
-      - UUID
-      - --mountpoint
-      - /.snapshots
-  register: snapper_snapshots_uuid_cmd
-  changed_when: false
-  check_mode: false
-
-- name: Verify @ and @snapshots Btrfs mount layout
-  ansible.builtin.assert:
-    that:
-      - snapper_root_fstype.stdout | trim == 'btrfs'
-      - snapper_root_fsroot.stdout | trim == '/@'
-      - snapper_snapshots_fstype.stdout | trim == 'btrfs'
-      - snapper_snapshots_fsroot.stdout | trim == '/@snapshots'
-      - snapper_root_uuid_cmd.stdout | trim != ''
-      - snapper_root_uuid_cmd.stdout | trim == snapper_snapshots_uuid_cmd.stdout | trim
-    fail_msg: >-
-      Root must mount /@ and /.snapshots must mount /@snapshots from the same
-      Btrfs filesystem before configuring Snapper.
-
-- name: Record root Btrfs filesystem UUID
-  ansible.builtin.set_fact:
-    snapper_root_uuid: "{{ snapper_root_uuid_cmd.stdout | trim }}"
-
+# layout.yml ran in the playbook's pre_tasks and set snapper_root_uuid.
 - name: Run hibernation prerequisites check
   ansible.builtin.command:
     argv:
@@ -261,10 +167,16 @@
 
 - name: Apply Snapper root configuration settings
   ansible.builtin.command:
-    argv: "{{ ['python3', repo_root ~ '/scripts/configure_snapper.py'] + (['--initialize'] if not snapper_root_cfg_before.stat.exists else []) }}"
+    argv: >-
+      {{ ['python3', repo_root ~ '/scripts/configure_snapper.py']
+         + (['--initialize'] if not snapper_root_cfg_before.stat.exists else [])
+         + (['--check'] if ansible_check_mode else []) }}
   register: snapper_configure_cmd
-  changed_when: "'Snapper configuration updated.' in snapper_configure_cmd.stdout"
+  changed_when: snapper_configure_cmd.stdout is search('Snapper configuration (would be )?updated\\.')
+  # In check mode it runs with --check, which writes nothing, so plan reports drift.
+  check_mode: false
   become: true
+  when: not ansible_check_mode or snapper_root_cfg_before.stat.exists
 
 - name: Check Snapper config checksums after update
   ansible.builtin.stat:
