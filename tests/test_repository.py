@@ -1245,28 +1245,6 @@ main "$1"
         )
         self.assertTrue(trigger['become'])
 
-    def test_brave_default_policies_each_turn_a_feature_off(self):
-        # Brave names some policies ...Disabled (true turns off) and others ...Enabled
-        # (false turns off); a flipped value would switch a feature on instead.
-        defaults = yaml.safe_load((REPO / 'ansible/group_vars/all/00-defaults.yml').read_text(encoding='utf-8'))
-        policies = defaults['brave_policies']
-        self.assertTrue(policies)
-        for name, value in policies.items():
-            with self.subTest(policy=name):
-                self.assertIsInstance(value, bool)
-                if name.endswith('Disabled'):
-                    self.assertIs(value, True)
-                else:
-                    self.assertTrue(name.endswith('Enabled'))
-                    self.assertIs(value, False)
-
-    def test_brave_policies_are_written_where_brave_reads_managed_policies(self):
-        # brave-core app/brave_main_delegate.cc sets the Linux policy dir to /etc/brave/policies.
-        tasks = yaml.safe_load((REPO / 'ansible/roles/browsers/tasks/brave.yml').read_text(encoding='utf-8'))
-        task = next(t for t in tasks if t['name'] == 'Write Brave managed policies')
-        self.assertEqual(task['ansible.builtin.copy']['dest'], '/etc/brave/policies/managed/pop-os-system-build.json')
-        self.assertIn('brave_policies | to_nice_json', task['ansible.builtin.copy']['content'])
-
     def test_firefox_policies_keep_app_updates_off_and_enforce_privacy(self):
         # While /etc/firefox/policies/policies.json exists, Firefox ignores the policies.json in
         # its install folder, which is where Pop's package turns self-updates off.
@@ -1351,7 +1329,6 @@ main "$1"
         expected = {
             'browsers/tasks/firefox.yml': ('packages.mozilla.org', ['firefox-devedition*']),
             'browsers/tasks/chrome.yml': ('dl.google.com', ['google-chrome-*']),
-            'browsers/tasks/brave.yml': ('brave-browser-apt-release.s3.brave.com', ['brave-*']),
             'system/tasks/main.yml': ('cli.github.com', ['gh']),
             'desktop_apps/tasks/apt_apps.yml': ('packages.microsoft.com', ['code', 'code-insiders']),
             'ai_agents/tasks/main.yml': ('downloads.claude.ai', ['claude-code']),
@@ -1386,7 +1363,6 @@ main "$1"
              "'firefox-devedition'"),
             ('browsers/tasks/chrome.yml', 'Download Google Chrome APT signing key', 'Install Google Chrome stable',
              "'google-chrome-stable'"),
-            ('browsers/tasks/brave.yml', 'Download Brave APT signing key', 'Install Brave', "'brave-browser'"),
             ('desktop_apps/tasks/apt_apps.yml', 'Download VS Code APT signing key', 'Install VS Code package', "'code'"),
             ('desktop_apps/tasks/apt_apps.yml', 'Install verified KiCad PPA signing key', 'Install KiCad package', "'kicad'"),
             ('ai_agents/tasks/main.yml', 'Download Claude Code APT signing key', 'Install claude-code package',

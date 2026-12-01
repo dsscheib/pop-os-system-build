@@ -33,12 +33,6 @@ legacy_apt_sources:
   - legacy: /etc/apt/sources.list.d/google-chrome.sources
     replacement: /etc/apt/sources.list.d/pop-google-chrome.sources
     tags: [browsers, chrome]
-  - legacy: /etc/apt/sources.list.d/brave-browser-release.list
-    replacement: /etc/apt/sources.list.d/pop-brave-browser.sources
-    tags: [browsers, brave]
-  - legacy: /etc/apt/sources.list.d/brave-browser-release.sources
-    replacement: /etc/apt/sources.list.d/pop-brave-browser.sources
-    tags: [browsers, brave]
   - legacy: /etc/apt/sources.list.d/vscode.list
     replacement: /etc/apt/sources.list.d/vscode.sources
     tags: [desktop_apps, desktop_gui, vscode]
@@ -128,21 +122,6 @@ install_appimagelauncher: false
 # Turn off once COSMIC handles these gestures itself, or each swipe acts twice.
 install_cosmic_swipe: true
 
-# Brave policies, written to /etc/brave/policies/managed/. Names and meanings come from
-# brave-core components/policy/resources/templates/policy_definitions/BraveSoftware/.
-# Remove an entry to let Brave's settings page decide; set {} to manage nothing.
-brave_policies:
-  BraveRewardsDisabled: true        # Rewards / BAT ads
-  BraveWalletDisabled: true         # crypto wallet
-  BraveVPNDisabled: true            # paid VPN
-  BraveAIChatEnabled: false         # Leo AI chat
-  BraveLocalAIEnabled: false        # on-device models for Leo
-  BraveTalkDisabled: true           # video calls
-  BraveNewsDisabled: true           # news feed on the new tab page
-  BraveP3AEnabled: false            # product analytics
-  BraveStatsPingEnabled: false      # daily usage ping
-  BraveWebDiscoveryEnabled: false   # browsing data for Brave Search (off by default)
-
 # Firefox enterprise policies, written to /etc/firefox/policies/policies.json. Both Firefox
 # (Pop's package) and Firefox Developer Edition read that file, and while it exists they ignore
 # the policies.json in their install folder, so keep DisableAppUpdate (APT updates both).
@@ -177,7 +156,7 @@ firefox_policies:
       Value: true
       Status: locked
   ExtensionSettings:
-    uBlock0@raymondhill.net:    # uBlock Origin: blocks ads and trackers, like Brave Shields
+    uBlock0@raymondhill.net:    # uBlock Origin: blocks ads and trackers
       installation_mode: normal_installed
       install_url: https://addons.mozilla.org/firefox/downloads/latest/uBlock0@raymondhill.net/latest.xpi
       private_browsing: true
