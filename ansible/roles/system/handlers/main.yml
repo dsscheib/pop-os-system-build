@@ -19,7 +19,10 @@
       - --reload-rules
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"
 
 # Reloading alone only affects devices added later; re-run the rules for the
 # NVMe drives (and their PCIe ports) now, as setup_secondary_btrfs_drive.sh does.
@@ -32,4 +35,7 @@
       - --subsystem-match=pci
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"

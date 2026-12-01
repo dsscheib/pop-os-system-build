@@ -7,4 +7,7 @@
       - --reload-rules
   changed_when: true
   become: true
-  when: ansible_facts['service_mgr'] == 'systemd'
+  when:
+    - ansible_facts['service_mgr'] == 'systemd'
+    # udevd must be running: a container can look like systemd without it.
+    - "'/run/udev/control' is exists"

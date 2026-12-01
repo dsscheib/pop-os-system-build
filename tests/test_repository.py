@@ -1232,7 +1232,7 @@ main "$1"
             ['udevadm', 'trigger', '--subsystem-match=usb'],
         )
         self.assertTrue(trigger_handler['become'])
-        self.assertEqual(trigger_handler['when'], "ansible_facts['service_mgr'] == 'systemd'")
+        self.assertEqual(trigger_handler['when'], ["ansible_facts['service_mgr'] == 'systemd'", "'/run/udev/control' is exists"])
 
     def test_touchpad_udev_handler_reapplies_rules_to_input_devices(self):
         # The cosmic-swipe uaccess ACL only reaches an existing touchpad on a change event for
@@ -1408,11 +1408,11 @@ main "$1"
         play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
         names = [t['name'] for t in play['pre_tasks']]
         # Legacy sources go before anything reads the APT cache; installed packages come from dpkg.
-        self.assertLess(names.index('Remove legacy APT sources whose replacement exists, before anything reads the APT cache'),
+        self.assertLess(names.index('Remove legacy APT sources whose replacement serves them, before anything reads the APT cache'),
                         names.index('Read installed packages'))
-        # Removed only once replaced: until then it may be the app's only source.
+        # Removed only when the replacement serves it: until then it may be the app's only source.
         cleanup = next(t for t in play['pre_tasks'] if t['name'].startswith('Remove legacy APT sources'))
-        self.assertIn('item.stat.exists', cleanup['when'])
+        self.assertIn('item.rc == 0', cleanup['when'])
         dpkg = next(t for t in play['pre_tasks'] if t['name'] == 'Read installed packages')
         self.assertEqual(dpkg['ansible.builtin.command']['argv'][0], 'dpkg-query')
 
@@ -1501,6 +1501,14 @@ main "$1"
         self.assertIn('system', upgrade['tags'])
         system = (REPO / 'ansible/roles/system/tasks/main.yml').read_text()
         self.assertNotIn('upgrade: safe', system)
+
+    def test_udev_handlers_run_only_when_udevd_is_running(self):
+        # A container can look like systemd without udevd; reloading there fails the play.
+        for path in (REPO / 'ansible/roles').glob('*/handlers/main.yml'):
+            for handler in yaml.safe_load(path.read_text()) or []:
+                if 'udevadm' in str(handler.get('ansible.builtin.command', {})):
+                    with self.subTest(handler=handler['name']):
+                        self.assertIn("'/run/udev/control' is exists", handler['when'])
 
 if __name__ == '__main__':
     unittest.main()

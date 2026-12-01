@@ -52,8 +52,14 @@ def has_container_storage(home=None):
     from pathlib import Path
     home = Path(home or Path.home())
     if shutil.which('podman'):
-        result = subprocess.run(['podman', 'info', '--format', '{{.Store.GraphRoot}}'],
-                                capture_output=True, text=True, check=False)
+        # This machine's own Podman only (never a remote service), and never wait long.
+        import os
+        env = {k: v for k, v in os.environ.items() if k not in ('CONTAINER_HOST', 'CONTAINER_CONNECTION')}
+        try:
+            result = subprocess.run(['podman', '--remote=false', 'info', '--format', '{{.Store.GraphRoot}}'],
+                                    capture_output=True, text=True, check=False, env=env, timeout=20)
+        except subprocess.TimeoutExpired:
+            return True  # Unknown counts as existing storage.
         root = Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
         return root is None or (root.is_dir() and any(root.iterdir()))
     return (home / '.local/share/containers').exists() or (home / '.config/containers/storage.conf').exists()
@@ -70,7 +76,6 @@ def owners(user):
 
 def check(user, files, names=None, storage=None):
     names = owners(user) if names is None else names
-    storage = has_container_storage() if storage is None else storage
     problems, overlapping = [], []
     highest = FIRST
     for path in files:
@@ -96,7 +101,8 @@ def check(user, files, names=None, storage=None):
         flag = '--del-subuids' if path.endswith('subuid') else '--del-subgids'
         removals.append(f'{flag} {start}-{start + count - 1}')
     command = ' '.join(['sudo usermod', *removals, f'--add-subuids {first}-{last} --add-subgids {first}-{last}', user])
-    if removals and storage:
+    # Only an overlap repair needs to know about existing containers, so only then ask Podman.
+    if removals and (has_container_storage() if storage is None else storage):
         # Stored container files keep the old IDs, so the existing storage has to go.
         command = ('podman system reset (back up any container data first: this deletes your containers, images'
                    ' and volumes, whose files are owned by the old IDs), then ' + command

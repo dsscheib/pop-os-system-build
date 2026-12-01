@@ -239,6 +239,31 @@ class SyncStatusTests(unittest.TestCase):
         self.assertIn('listed', pushed)
         self.assertNotIn('made in another terminal', pushed)
 
+    def test_no_push_offer_without_a_fresh_view_of_github(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'ours')
+        shutil.rmtree(self.root / 'remote.git')
+        code, _, out = self.run_sync(mine, [])  # No question is asked.
+        self.assertEqual(code, 0)
+        self.assertIn("Couldn't check GitHub, so nothing was pushed", out)
+
+    def test_the_push_fails_if_github_moved_after_the_list_was_made(self):
+        mine, other = self.clones()
+        self.commit(mine, 'ours')
+
+        def answer(question):
+            self.commit(other, 'pushed elsewhere meanwhile')
+            self.git(other, 'push', '-q')
+            return 'y'
+
+        with mock.patch.object(sync_status, 'dotfiles_source', return_value=mine), \
+                mock.patch.object(sync_status, 'interactive', return_value=True), \
+                mock.patch('builtins.input', side_effect=answer), redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(sync_status.sync_dotfiles(ask=True), 1)
+        self.assertIn('pushed elsewhere meanwhile', self.git(self.root / 'remote.git', 'log', '--format=%s', 'main'))
+        self.assertNotIn('ours', self.git(self.root / 'remote.git', 'log', '--format=%s', 'main').split())
+
     def test_sync_offers_to_push_unpushed_commits(self):
         mine, _ = self.clones()
         self.commit(mine, 'ours')

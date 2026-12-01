@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 class LegacyAptSourceTests(unittest.TestCase):
     def run_cleanup(self, *args):
         play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
-        tasks = [t for t in play['pre_tasks'] if 'legacy' in t['name'].lower()]
+        tasks = [t for t in play['pre_tasks'] if 'legacy' in t['name'].lower() or 'duplicate' in t['name'].lower()]
         for task in tasks:
             task.pop('become', None)  # Scratch files: no sudo needed.
         temp = tempfile.TemporaryDirectory()
@@ -37,6 +37,9 @@ class LegacyAptSourceTests(unittest.TestCase):
             # Replacement for a different server: keep.
             'llvm.list': 'deb https://apt.llvm.example/ noble main\n',
             'llvm.sources': stanza.format(host='somewhere-else.example'),
+            # Same server, different repository path: keep.
+            'kicad.list': 'deb https://ppa.example/kicad/kicad-10/ubuntu noble main\n',
+            'kicad.sources': stanza.format(host='ppa.example/kicad/kicad-9/ubuntu'),
         }
         for name, text in files.items():
             (root / name).write_text(text)
@@ -51,10 +54,13 @@ class LegacyAptSourceTests(unittest.TestCase):
              'tags': ['browsers', 'firefox']},
             {'legacy': str(root / 'llvm.list'), 'replacement': str(root / 'llvm.sources'),
              'tags': ['toolchains', 'llvm']},
+            {'legacy': str(root / 'kicad.list'), 'replacement': str(root / 'kicad.sources'),
+             'tags': ['desktop_apps', 'desktop_gui', 'kicad']},
         ]
         playbook = root / 'play.yml'
         playbook.write_text(yaml.safe_dump([{'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
-                                             'vars': {'legacy_apt_sources': sources}, 'tasks': tasks}]))
+                                             'vars': {'legacy_apt_sources': sources, 'repo_root': str(REPO)},
+                                             'tasks': tasks}]))
         env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false')
         result = subprocess.run(['ansible-playbook', str(playbook), *args], env=env, capture_output=True, text=True,
                                 timeout=120)
@@ -68,6 +74,7 @@ class LegacyAptSourceTests(unittest.TestCase):
         self.assertTrue((root / 'vscode.list').exists())
         self.assertTrue((root / 'mozilla.list').exists())
         self.assertTrue((root / 'llvm.list').exists())
+        self.assertTrue((root / 'kicad.list').exists())
 
     def test_an_unrelated_role_run_touches_no_sources(self):
         root = self.run_cleanup('--tags', 'completions')

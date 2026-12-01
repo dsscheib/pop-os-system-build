@@ -253,7 +253,10 @@ def sync_dotfiles(ask):
             state.ahead += 1
         else:
             print(chezmoi_capture.commit_hint_for(captured))
-    if state.ahead and not state.upstream:
+    if state.ahead and state.fetch_error:
+        # Without a fresh view of GitHub the list below could be wrong, so don't offer it.
+        print("Couldn't check GitHub, so nothing was pushed. Push later with: chezmoi git -- push")
+    elif state.ahead and not state.upstream:
         print("Your dotfiles branch doesn't track a GitHub branch, so nothing was pushed. "
               "Push it yourself with: chezmoi git -- push -u origin HEAD")
     elif state.ahead:
@@ -262,15 +265,19 @@ def sync_dotfiles(ask):
         # Pin the commit now: what gets pushed is exactly what is listed, even if
         # another terminal commits while the question is open.
         head = git(source, 'rev-parse', '--verify', 'HEAD^{commit}')
+        expected = git(source, 'rev-parse', '--verify', f'{state.upstream}^{{commit}}')
         listing_ = git(source, 'log', '--format=%h %s', f'{state.upstream}..{head.stdout.strip()}')
-        if head.returncode != 0 or listing_.returncode != 0:
+        if head.returncode != 0 or listing_.returncode != 0 or expected.returncode != 0:
             print("[ERROR] Couldn't list the dotfiles commits to push, so nothing was pushed.", file=sys.stderr)
             return 1
         commit = head.stdout.strip()
         outgoing = listing_.stdout.splitlines()
         print(f'Dotfiles commits not on GitHub ({state.upstream}) yet:{bullets(outgoing, indent=2, limit=None)}')
         if ask and confirm('Push these commits?'):
-            if not run_step(source, 'push', '--quiet', '--no-follow-tags', remote, f'{commit}:refs/heads/{branch}'):
+            # Only if GitHub's branch is still where the list was made from: the lease makes
+            # the push fail, instead of re-adding commits someone removed meanwhile.
+            lease = f'--force-with-lease=refs/heads/{branch}:{expected.stdout.strip()}'
+            if not run_step(source, 'push', '--quiet', '--no-follow-tags', lease, remote, f'{commit}:refs/heads/{branch}'):
                 return 1
             print('Pushed.')
         else:

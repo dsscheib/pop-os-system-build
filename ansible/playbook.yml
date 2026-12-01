@@ -48,50 +48,61 @@
       tags:
         - always
 
-    - name: Remove legacy APT sources whose replacement exists, before anything reads the APT cache
-      ansible.builtin.file:
-        path: "{{ item.item.legacy }}"
-        state: absent
+    - name: Compare legacy APT sources with their replacements
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ repo_root }}/scripts/apt_source_equivalent.py"
+          - "{{ item.item.legacy }}"
+          - "{{ item.item.replacement }}"
       loop: "{{ playbook_legacy_apt_replacements.results }}"
       loop_control:
         label: "{{ item.item.legacy }}"
+      register: playbook_legacy_apt_compare
+      changed_when: false
+      failed_when: false
+      check_mode: false
       when:
-        # Only for a role in this run (`mise run role completions` touches no sources)...
-        - "'all' in ansible_run_tags or (item.item.tags | intersect(ansible_run_tags)) | length > 0"
-        - (item.item.tags | intersect(ansible_skip_tags)) | length == 0
-        # ...and only when the replacement is a complete, enabled source for the same server.
         - item.stat.exists
-        - playbook_legacy_replacement_usable | bool
-      vars:
-        playbook_legacy_replacement: "{{ lookup('ansible.builtin.file', item.item.replacement) if item.stat.exists else '' }}"
-        playbook_legacy_host: >-
-          {{ (lookup('ansible.builtin.file', item.item.legacy, errors='ignore') | default('', true))
-             | regex_findall('https?://([^/ ]+)') | first | default('') }}
-        playbook_legacy_replacement_usable: >-
-          {{ playbook_legacy_replacement is search('(?m)^Types:\s*deb\b')
-             and playbook_legacy_replacement is search('(?m)^URIs:\s*\S')
-             and playbook_legacy_replacement is search('(?m)^Suites:\s*\S')
-             and playbook_legacy_replacement is search('(?m)^Signed-By:\s*\S')
-             and (playbook_legacy_replacement is search('(?m)^Components:\s*\S')
-                  or playbook_legacy_replacement is search('(?m)^Suites:\s*\S*/\s*$'))
-             and not (playbook_legacy_replacement is search('(?mi)^Enabled:\s*no'))
-             and (playbook_legacy_host | length == 0 or playbook_legacy_host in playbook_legacy_replacement) }}
+        - item.item.legacy is exists
+      tags:
+        - always
+
+    # Removed only when its role is in this run (`mise run role completions` touches no
+    # sources) and the replacement serves every one of its entries (same URI, suite
+    # and components, enabled and signed), so APT loses nothing.
+    - name: Remove legacy APT sources whose replacement serves them, before anything reads the APT cache
+      ansible.builtin.file:
+        path: "{{ item.item.item.legacy }}"
+        state: absent
+      loop: "{{ playbook_legacy_apt_compare.results }}"
+      loop_control:
+        label: "{{ item.item.item.legacy }}"
+      when:
+        - not (item.skipped | default(false))
+        - item.rc == 0
+        - "'all' in ansible_run_tags or (item.item.item.tags | intersect(ansible_run_tags)) | length > 0"
+        - (item.item.item.tags | intersect(ansible_skip_tags)) | length == 0
       become: true
       tags:
         - always
 
-    # In check mode the removal above is only simulated, so APT still sees both
-    # files: name the duplicates, which a real run removes before reading APT.
-    - name: Report duplicate APT sources that a real run removes first
+    # In check mode that removal is only simulated, so APT tasks later in this preview
+    # still read both files and may fail on the duplicate; a real run removes it first.
+    - name: Report duplicate APT sources that a real run removes before APT reads them
       ansible.builtin.debug:
-        msg: "Duplicate APT source (removed before APT runs): {{ item.item.legacy }}"
-      loop: "{{ playbook_legacy_apt_replacements.results }}"
+        msg: >-
+          {{ item.item.item.legacy }} duplicates {{ item.item.item.replacement }}. A real run removes it
+          first; this preview's APT steps still see both and may fail on the duplicate.
+      loop: "{{ playbook_legacy_apt_compare.results }}"
       loop_control:
-        label: "{{ item.item.legacy }}"
+        label: "{{ item.item.item.legacy }}"
       when:
         - ansible_check_mode
-        - item.stat.exists
-        - lookup('ansible.builtin.file', item.item.legacy, errors='ignore') | default('', true) | length > 0
+        - not (item.skipped | default(false))
+        - item.rc == 0
+        - "'all' in ansible_run_tags or (item.item.item.tags | intersect(ansible_run_tags)) | length > 0"
+        - (item.item.item.tags | intersect(ansible_skip_tags)) | length == 0
       tags:
         - always
 
