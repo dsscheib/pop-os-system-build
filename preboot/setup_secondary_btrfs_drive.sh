@@ -92,16 +92,20 @@ resolve_target_disk() {
 # all the way down (`lsblk -s` walks the inverse tree). One level of PKNAME stops at
 # a mapper device, which would let an encrypted system disk pass as "secondary".
 backing_disks() {
-  lsblk -snro PATH,TYPE "$1" 2>/dev/null | awk '$2 == "disk" { print $1 }'
+  local tree
+  tree=$(lsblk -snro PATH,TYPE "$1" 2>/dev/null) || return 1
+  awk '$2 == "disk" { print $1 }' <<<"$tree"
 }
 
-# Whether block device $1 sits on whole disk $2.
+# Whether block device $1 sits on whole disk $2: 0 yes, 1 no, 2 can't tell. The
+# inventory is read once, so a failed lookup can never look like "a different disk".
 is_backed_by() {
-  local src=$1 disk=$2 backing
+  local src=$1 disk=$2 inventory backing
+  inventory=$(backing_disks "$src") || return 2
+  [[ -n $inventory ]] || return 2
   while IFS= read -r backing; do
-    [[ -n "$backing" ]] || continue
     [[ $(readlink -f -- "$backing") == "$(readlink -f -- "$disk")" ]] && return 0
-  done < <(backing_disks "$src")
+  done <<<"$inventory"
   return 1
 }
 
@@ -135,12 +139,13 @@ verify_disk_is_secondary() {
       mapfile -t -O 1 sources <<<"$members"
     fi
     for src in "${sources[@]}"; do
-      if [[ -z $(backing_disks "$src") ]]; then
-        die "Can't tell which disk backs $mp ($src), so refusing to risk formatting it."
-      fi
-      if is_backed_by "$src" "$disk"; then
-        die "Refusing to operate on system disk $disk (backing $mp)."
-      fi
+      local backed=0
+      is_backed_by "$src" "$disk" || backed=$?
+      case $backed in
+        0) die "Refusing to operate on system disk $disk (backing $mp)." ;;
+        1) ;;
+        *) die "Can't tell which disk backs $mp ($src), so refusing to risk formatting it." ;;
+      esac
     done
   done
 }
@@ -272,7 +277,14 @@ configure_user_links() {
 
   local data_downloads="$MOUNT_DATA/Downloads"
   local user_downloads="$user_home/Downloads"
+  # A reused pool may already hold Downloads: it must be a real folder inside the pool,
+  # never a symlink that would send root's copy (and chown) somewhere else.
+  if [[ -L $data_downloads || ( -e $data_downloads && ! -d $data_downloads ) ]]; then
+    die "$data_downloads is a symlink or not a folder; move it aside and run this again."
+  fi
   mkdir -p "$data_downloads"
+  [[ $(realpath -- "$data_downloads") == "$(realpath -- "$MOUNT_DATA")"/* ]] \
+    || die "$data_downloads resolves outside $MOUNT_DATA; refusing to migrate Downloads."
   chown "$uid:$gid" "$data_downloads"
   chmod 0755 "$data_downloads"
 

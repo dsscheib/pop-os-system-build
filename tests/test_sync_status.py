@@ -27,6 +27,9 @@ class SyncStatusTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, dict(IDENTITY, HOME=str(self.root / 'home')))
         patcher.start()
         self.addCleanup(patcher.stop)
+        # Inherited GIT_DIR, GIT_INDEX_FILE and the like would point git elsewhere.
+        for key in [k for k in os.environ if k.startswith('GIT_') and k not in IDENTITY]:
+            del os.environ[key]
 
     def git(self, cwd, *args):
         return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
@@ -152,6 +155,7 @@ class SyncStatusTests(unittest.TestCase):
         mem = 'dot_claude/private_projects/-home-me-repo/memory'
         is_committable = sync_status.chezmoi_capture.is_committable
         self.assertTrue(is_committable(f'{mem}/note.md'))
+        self.assertTrue(is_committable(f'{mem}/literal_run_tests.md'))  # A memory file named run_tests.md.
         self.assertTrue(is_committable('dot_config/mise/private_mise.lock'))
         for path in ('dot_config/mise/config.toml.age', 'dot_config/mise/encrypted_config.toml',
                      'dot_config/mise/config.toml.tmpl', f'{mem}/run_onchange_note.sh', f'{mem}/modify_note.md'):
@@ -217,6 +221,23 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("doesn't track a GitHub branch", out)
         self.assertNotIn('Push these commits?', out)
+
+    def test_a_commit_made_while_the_push_question_is_open_is_not_pushed(self):
+        mine, _ = self.clones()
+        self.commit(mine, 'listed')
+
+        def answer(question):
+            self.commit(mine, 'made in another terminal')
+            return 'y'
+
+        out = io.StringIO()
+        with mock.patch.object(sync_status, 'dotfiles_source', return_value=mine), \
+                mock.patch.object(sync_status, 'interactive', return_value=True), \
+                mock.patch('builtins.input', side_effect=answer), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(sync_status.sync_dotfiles(ask=True), 0)
+        pushed = self.git(self.root / 'remote.git', 'log', '--format=%s', 'main')
+        self.assertIn('listed', pushed)
+        self.assertNotIn('made in another terminal', pushed)
 
     def test_sync_offers_to_push_unpushed_commits(self):
         mine, _ = self.clones()

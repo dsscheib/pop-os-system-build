@@ -259,10 +259,18 @@ def sync_dotfiles(ask):
     elif state.ahead:
         # Push exactly what was shown: the same commits, to the same remote branch.
         remote, branch = state.upstream.split('/', 1)
-        outgoing = git(source, 'log', '--format=%h %s', f'{state.upstream}..HEAD').stdout.splitlines()
+        # Pin the commit now: what gets pushed is exactly what is listed, even if
+        # another terminal commits while the question is open.
+        head = git(source, 'rev-parse', '--verify', 'HEAD^{commit}')
+        listing_ = git(source, 'log', '--format=%h %s', f'{state.upstream}..{head.stdout.strip()}')
+        if head.returncode != 0 or listing_.returncode != 0:
+            print("[ERROR] Couldn't list the dotfiles commits to push, so nothing was pushed.", file=sys.stderr)
+            return 1
+        commit = head.stdout.strip()
+        outgoing = listing_.stdout.splitlines()
         print(f'Dotfiles commits not on GitHub ({state.upstream}) yet:{bullets(outgoing, indent=2, limit=None)}')
         if ask and confirm('Push these commits?'):
-            if not run_step(source, 'push', '--quiet', remote, f'HEAD:{branch}'):
+            if not run_step(source, 'push', '--quiet', '--no-follow-tags', remote, f'{commit}:refs/heads/{branch}'):
                 return 1
             print('Pushed.')
         else:

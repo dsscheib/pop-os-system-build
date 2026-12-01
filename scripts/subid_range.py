@@ -41,11 +41,22 @@ def covered(ranges):
 
 
 def has_container_storage(home=None):
-    """Whether rootless Podman is installed and already holds containers or images."""
+    """Whether rootless Podman may already hold containers or images for this account.
+
+    Asks Podman where its storage is. Without Podman, only a clean default setup
+    (no storage folder and no storage.conf moving it elsewhere) counts as empty;
+    anything unknown is treated as existing storage.
+    """
     import shutil
+    import subprocess
     from pathlib import Path
     home = Path(home or Path.home())
-    return bool(shutil.which('podman')) and (home / '.local/share/containers/storage').is_dir()
+    if shutil.which('podman'):
+        result = subprocess.run(['podman', 'info', '--format', '{{.Store.GraphRoot}}'],
+                                capture_output=True, text=True, check=False)
+        root = Path(result.stdout.strip()) if result.returncode == 0 and result.stdout.strip() else None
+        return root is None or (root.is_dir() and any(root.iterdir()))
+    return (home / '.local/share/containers').exists() or (home / '.config/containers/storage.conf').exists()
 
 
 def owners(user):

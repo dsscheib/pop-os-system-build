@@ -21,12 +21,22 @@ class LegacyAptSourceTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        stanza = 'Types: deb\nURIs: https://{host}/\nSuites: stable\nComponents: main\nSigned-By: /k.asc\n'
         files = {
-            'google-chrome.list': 'deb chrome\n',                 # No replacement yet: keep.
-            'brave-browser-release.list': 'deb brave\n',          # Usable replacement: remove.
-            'pop-brave-browser.sources': 'Types: deb\nURIs: https://brave.example/\nSuites: stable\n',
-            'vscode.list': 'deb code\n',                          # Replacement disabled: keep.
-            'vscode.sources': 'Types: deb\nURIs: https://code.example/\nEnabled: no\n',
+            # No replacement yet: keep.
+            'google-chrome.list': 'deb https://dl.google.com/linux/chrome/deb/ stable main\n',
+            # Complete, enabled replacement for the same server: remove.
+            'brave-browser-release.list': 'deb https://brave.example/ stable main\n',
+            'pop-brave-browser.sources': stanza.format(host='brave.example'),
+            # Replacement disabled: keep.
+            'vscode.list': 'deb https://code.example/repos/code stable main\n',
+            'vscode.sources': stanza.format(host='code.example') + 'Enabled: no\n',
+            # Replacement truncated (no Components or Signed-By): keep.
+            'mozilla.list': 'deb https://mozilla.example/apt mozilla main\n',
+            'mozilla.sources': 'Types: deb\nURIs: https://mozilla.example/apt\nSuites: mozilla\n',
+            # Replacement for a different server: keep.
+            'llvm.list': 'deb https://apt.llvm.example/ noble main\n',
+            'llvm.sources': stanza.format(host='somewhere-else.example'),
         }
         for name, text in files.items():
             (root / name).write_text(text)
@@ -36,7 +46,11 @@ class LegacyAptSourceTests(unittest.TestCase):
             {'legacy': str(root / 'brave-browser-release.list'), 'replacement': str(root / 'pop-brave-browser.sources'),
              'tags': ['browsers', 'brave']},
             {'legacy': str(root / 'vscode.list'), 'replacement': str(root / 'vscode.sources'),
-             'tags': ['desktop_apps', 'vscode']},
+             'tags': ['desktop_apps', 'desktop_gui', 'vscode']},
+            {'legacy': str(root / 'mozilla.list'), 'replacement': str(root / 'mozilla.sources'),
+             'tags': ['browsers', 'firefox']},
+            {'legacy': str(root / 'llvm.list'), 'replacement': str(root / 'llvm.sources'),
+             'tags': ['toolchains', 'llvm']},
         ]
         playbook = root / 'play.yml'
         playbook.write_text(yaml.safe_dump([{'hosts': 'localhost', 'connection': 'local', 'gather_facts': False,
@@ -52,6 +66,8 @@ class LegacyAptSourceTests(unittest.TestCase):
         self.assertTrue((root / 'google-chrome.list').exists())
         self.assertFalse((root / 'brave-browser-release.list').exists())
         self.assertTrue((root / 'vscode.list').exists())
+        self.assertTrue((root / 'mozilla.list').exists())
+        self.assertTrue((root / 'llvm.list').exists())
 
     def test_an_unrelated_role_run_touches_no_sources(self):
         root = self.run_cleanup('--tags', 'completions')

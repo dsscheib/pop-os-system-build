@@ -798,6 +798,41 @@ part=$(partition_and_format_disk /dev/fake) || echo STOPPED
         self.assertIn('Partitioning /dev/fake failed', result.stderr)
         self.assertNotIn('MKFS-RAN', result.stderr)
 
+    def test_secondary_btrfs_refuses_when_a_disk_lookup_fails_partway(self):
+        # The target IS the system disk; the first lsblk tree lookup works and every later
+        # one fails. The old guard looked twice and read the failed second lookup as
+        # "a different disk"; it must refuse.
+        result = self.bash('''
+count_file=$(mktemp)
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n'; return 0; fi
+  local n; n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$count_file"
+  (( n == 1 )) && { printf '/dev/nvme0n1p2 part\\n/dev/nvme0n1 disk\\n'; return 0; }
+  return 1
+}
+findmnt() {
+  [[ "${@: -1}" == / ]] || return 1
+  if [[ "$*" == *FSTYPE* ]]; then echo ext4; else echo /dev/nvme0n1p2; fi
+}
+verify_disk_is_secondary /dev/nvme0n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to operate on system disk /dev/nvme0n1', result.stderr)
+
+    def test_secondary_btrfs_refuses_a_symlinked_downloads_on_a_reused_pool(self):
+        pool = self.root / 'pool'
+        pool.mkdir()
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        (pool / 'Downloads').symlink_to(elsewhere)
+        home = self.root / 'home-user'
+        (home / 'Downloads').mkdir(parents=True)
+        result = self.bash('MOUNT_DATA="$1"; configure_user_links "$2" "$(id -u)" "$(id -g)"', pool, home,
+                           script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is a symlink or not a folder', result.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
     def test_secondary_btrfs_checks_every_device_of_a_multi_device_root(self):
         result = self.bash('''
 lsblk() {

@@ -75,11 +75,14 @@ class CaptureTests(unittest.TestCase):
             self.write(name, text)
         self.chezmoi('add', *(str(self.home / name) for name in (
             '.claude/projects/tracked/memory', '.codex/memories', '.config/mise/locks', '.bashrc')))
-        # A real dotfiles source is a git repository.
-        git = ['git', '-C', str(self.source), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
-        subprocess.run(git[:3] + ['init', '-q'], check=True)
-        subprocess.run(git + ['add', '-A'], check=True)
-        subprocess.run(git + ['commit', '-q', '-m', 'init'], check=True)
+        # A real dotfiles source is a git repository. Inherited GIT_* variables (GIT_DIR,
+        # GIT_INDEX_FILE...) and hooks could send these writes elsewhere: drop them.
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        git = ['git', '-C', str(self.source), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+               '-c', 'core.hooksPath=/dev/null']
+        subprocess.run(git[:3] + ['init', '-q'], check=True, env=git_env)
+        subprocess.run(git + ['add', '-A'], check=True, env=git_env)
+        subprocess.run(git + ['commit', '-q', '-m', 'init'], check=True, env=git_env)
 
     def write(self, name, text):
         path = self.home / name

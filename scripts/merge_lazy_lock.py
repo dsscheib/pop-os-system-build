@@ -92,12 +92,12 @@ def _attached(dest):
 
 def _resolve_check_mode_changed(dest, old_head, ref):
     # A pinned ref detaches HEAD and no ref follows a branch: switching is a change
-    # even when the commit stays the same.
-    if bool(ref) == _attached(dest):
-        return True
+    # even when the commit stays the same. The ref itself is checked first, so a typo
+    # fails in plan just as it does in apply.
+    switching = bool(ref) == _attached(dest)
     if ref:
         if re.fullmatch(r'[0-9a-fA-F]{7,40}', ref):
-            return not old_head.lower().startswith(ref.lower())
+            return switching or not old_head.lower().startswith(ref.lower())
         out = _git(
             dest, 'ls-remote', 'origin',
             f'refs/heads/{ref}', f'refs/tags/{ref}', f'refs/tags/{ref}^{{}}',
@@ -118,7 +118,9 @@ def _resolve_check_mode_changed(dest, old_head, ref):
         if not remote_head:
             # Same answer as apply: a ref origin no longer has is an error, not "unchanged".
             raise RuntimeError(f'nvim_config_ref {ref!r} is not a branch, tag or commit of {dest}\'s origin')
-        return remote_head != old_head
+        return switching or remote_head != old_head
+    if switching:
+        return True
 
     upstream = _git(dest, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}', check=False)
     upstream_name = upstream.stdout.strip() if upstream.returncode == 0 else ''

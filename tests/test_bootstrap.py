@@ -330,7 +330,9 @@ install_uv
 
         mise_bin = subprocess.run(['which', 'mise'], capture_output=True, text=True)
         if mise_bin.returncode == 0:
-            mise_env = dict(env, MISE_TRUSTED_CONFIG_PATHS=str(REPO))
+            # Never install tools into the real Mise data folder from a test.
+            mise_env = dict(env, MISE_TRUSTED_CONFIG_PATHS=str(REPO), MISE_AUTO_INSTALL='0',
+                            MISE_EXEC_AUTO_INSTALL='0', MISE_TASK_RUN_AUTO_INSTALL='0')
             mise_role = subprocess.run(
                 [mise_bin.stdout.strip(), 'run', 'role', 'stm32', '--check'],
                 cwd=REPO,

@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import os
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'scripts'))
@@ -23,6 +25,11 @@ def _git(cwd, *args):
 
 class MergeLazyLockTests(unittest.TestCase):
     def setUp(self):
+        # Inherited GIT_DIR, GIT_INDEX_FILE and the like would point git elsewhere.
+        git_patch = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
+                                    clear=True)
+        git_patch.start()
+        self.addCleanup(git_patch.stop)
         self.temp = tempfile.TemporaryDirectory(prefix='pop-lazylock-test-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -176,6 +183,11 @@ class MergeLazyLockTests(unittest.TestCase):
 
         # Clearing the ref goes back to following main.
         self.assertTrue(mll.sync_repo(str(remote), str(dest), check_mode=True)['changed'])
+        back_preview = mll.sync_repo(str(remote), str(dest))
+        # On a normal branch checkout, a typo in the ref fails plan just as it fails apply.
+        with self.assertRaises(RuntimeError):
+            mll.sync_repo(str(remote), str(dest), ref='no-such-branch', check_mode=True)
+        self.assertEqual(back_preview['head'], _git(work, 'rev-parse', 'main').stdout.strip())
         back = mll.sync_repo(str(remote), str(dest))
         self.assertEqual(back['head'], _git(work, 'rev-parse', 'main').stdout.strip())
         self.assertEqual(_git(dest, 'symbolic-ref', '--short', 'HEAD').stdout.strip(), 'main')

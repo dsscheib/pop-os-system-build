@@ -62,5 +62,14 @@ class SubidRangeTests(unittest.TestCase):
         result = subid.check('me', names={'me'}, storage=False, files=self.files('me:100000:40000\nme:120000:40000\n'))
         self.assertIn('fewer than 65536', result['problems'][0])  # 60000 distinct IDs, not 80000.
 
+    def test_unknown_container_storage_counts_as_existing(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch('shutil.which', return_value=None):
+                self.assertFalse(subid.has_container_storage(home))  # Clean default: nothing there.
+                (Path(home) / '.config/containers').mkdir(parents=True)
+                (Path(home) / '.config/containers/storage.conf').write_text('[storage]\ngraphroot = "/srv/x"\n')
+                self.assertTrue(subid.has_container_storage(home))   # Moved elsewhere: can't tell, so assume.
+
 if __name__ == '__main__':
     unittest.main()

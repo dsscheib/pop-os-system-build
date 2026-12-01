@@ -369,6 +369,9 @@ class AuthScriptTests(unittest.TestCase):
         rc, output = self.run_remote_setup(RECONNECT_ALSO_EDITS=str(self.root / 'rclone.conf'))
         self.assertEqual(rc, 1)
         self.assertIn('changed while you were signing in', output)
+        # Caught before anything was stopped, so the sync keeps running.
+        log = self.root / 'systemctl.log'
+        self.assertNotIn('disable', log.read_text() if log.exists() else '')
         self.assertIn('edited meanwhile', (self.root / 'rclone.conf').read_text())
         self.assertEqual(list(self.root.glob('.rclone.conf.sign-in.*')), [])
 
@@ -404,11 +407,13 @@ class AuthScriptTests(unittest.TestCase):
             'fi\n'
             'if [[ $2 == show ]]; then\n'
             '  [[ -z ${SHOW_FAILS:-} ]] || exit 1\n'
-            '  printf "LoadState=loaded\\nActiveState=%s\\nNeedDaemonReload=%s\\nEnvironment=%s\\n" '
-            '"${ACTIVE_STATE:-inactive}" "${NEED_RELOAD:-no}" "${UNIT_ENV:-}"\n'
+            '  printf "Environment=%s\\nEnvironmentFiles=%s\\nLoadState=loaded\\nActiveState=%s\\nNeedDaemonReload=%s\\n" '
+            '"${UNIT_ENV:-}" "${UNIT_ENV_FILES:-}" "${ACTIVE_STATE:-inactive}" "${NEED_RELOAD:-no}"\n'
             '  exit 0\n'
             'fi\n'
             '[[ $2 == cat ]] && { printf "%s\\n" "$UNIT_TEXT"; exit 0; }\n'
+            '[[ $2 == show-environment ]] && { printf "HOME=%s\\n%s" "$HOME" "${MANAGER_ENV:-}"; exit 0; }\n'
+            '[[ $2 == stop && -n ${STOP_REMOVES:-} ]] && rm -f "$STOP_REMOVES"\n'
             'exit "${ENABLE_RC:-0}"\n'
         )
         (bin_dir / 'systemctl').chmod(0o755)
@@ -481,12 +486,24 @@ class AuthScriptTests(unittest.TestCase):
             'config=': (dict(UNIT_TEXT=base['UNIT_TEXT'] + f' --config={other}'), f'the timer uses {other}'),
             'environment': (dict(UNIT_ENV='RCLONE_CONFIG=/elsewhere'), 'sets rclone options in its environment'),
             'not reloaded': (dict(NEED_RELOAD='yes'), 'systemctl --user daemon-reload'),
+            'environment file': (dict(UNIT_ENV_FILES='/etc/rclone.env (ignore_errors=no)'),
+                                 'sets rclone options in its environment'),
+            'manager config home': (dict(MANAGER_ENV='XDG_CONFIG_HOME=/srv/other-config\n'),
+                                    'the timer uses /srv/other-config/rclone/rclone.conf'),
         }
         for name, (extra, expected) in cases.items():
             with self.subTest(name):
                 res = self.bash('auth_gdrive', env=dict(base, **extra), stdin=subprocess.DEVNULL)
                 self.assertEqual(res.returncode, 1)
                 self.assertIn(expected, res.stderr)
+
+    def test_auth_gdrive_never_resyncs_without_the_filters_it_showed(self):
+        filters = self.root / '.config/rclone/gdrive-filters.txt'
+        env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1', STOP_REMOVES=str(filters))
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn('filters changed before the sync started', res.stderr)
+        self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
 
     def test_auth_gdrive_refuses_a_different_rclone_config_than_the_timer_uses(self):
         other = self.root / 'other-rclone.conf'

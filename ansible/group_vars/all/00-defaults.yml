@@ -41,10 +41,10 @@ legacy_apt_sources:
     tags: [browsers, brave]
   - legacy: /etc/apt/sources.list.d/vscode.list
     replacement: /etc/apt/sources.list.d/vscode.sources
-    tags: [desktop_apps, vscode]
+    tags: [desktop_apps, desktop_gui, vscode]
   - legacy: /etc/apt/sources.list.d/kicad.list
     replacement: /etc/apt/sources.list.d/kicad.sources
-    tags: [desktop_apps, kicad]
+    tags: [desktop_apps, desktop_gui, kicad]
   - legacy: /etc/apt/sources.list.d/claude-code.list
     replacement: /etc/apt/sources.list.d/claude-code.sources
     tags: [ai_agents, claudecode]

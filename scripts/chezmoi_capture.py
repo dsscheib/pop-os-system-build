@@ -108,6 +108,8 @@ def source_to_target(path):
                     break
             else:
                 break
+            if prefix == 'literal_':
+                break  # Chezmoi reads no attributes after literal_: the rest is the name.
         if part.startswith('dot_'):
             part = '.' + part[4:]
         for suffix in ('.tmpl', '.age', '.literal'):
@@ -136,6 +138,8 @@ def is_committable(source_path):
                     break
             else:
                 break
+            if prefix == 'literal_':
+                break  # The rest is the file's own name (literal_run_tests.md is "run_tests.md").
         if part.endswith(('.tmpl', '.age')):
             return False
     target = source_to_target(source_path)
