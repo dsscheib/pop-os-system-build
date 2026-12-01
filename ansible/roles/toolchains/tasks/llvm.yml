@@ -60,7 +60,10 @@
   changed_when: false
   when:
     - not ansible_check_mode
-    - ((llvm_packages | first) ~ '-' ~ llvm_version) not in (workstation_installed_packages | default([]))
+    # Any package of the pinned set missing, not just the first.
+    - >-
+      (llvm_packages | map('regex_replace', '$', '-' ~ llvm_version) | list)
+      | difference(workstation_installed_packages | default([])) | length > 0
 
 - name: Determine newest complete LLVM major
   ansible.builtin.command:

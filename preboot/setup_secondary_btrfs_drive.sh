@@ -114,11 +114,20 @@ verify_disk_is_secondary() {
     src=$(findmnt -n -o SOURCE --mountpoint "$mp" 2>/dev/null || true)
     [[ -n "$src" ]] || continue
     src=${src%%\[*}
-    [[ $src == /dev/* ]] || continue
+    if [[ $src != /dev/* ]]; then
+      # Fine for an automount like /boot/efi ("systemd-1"), but the root must be identifiable.
+      [[ $mp != / ]] || die "Can't tell which disk backs / ($src), so refusing to risk formatting it."
+      continue
+    fi
     sources=("$src")
-    # findmnt names one device of a multi-device Btrfs filesystem; check them all.
+    # findmnt names one device of a multi-device Btrfs filesystem; check them all, and
+    # refuse if they can't be listed.
     if [[ $(findmnt -n -o FSTYPE --mountpoint "$mp" 2>/dev/null || true) == btrfs ]]; then
-      mapfile -t -O 1 sources < <(btrfs filesystem show "$mp" 2>/dev/null | awk '$1 == "devid" { print $NF }')
+      local members
+      members=$(btrfs filesystem show "$mp" 2>/dev/null | awk '$1 == "devid" { print $NF }') \
+        || die "Can't list the devices of the Btrfs filesystem at $mp, so refusing to risk formatting."
+      [[ -n $members ]] || die "Can't list the devices of the Btrfs filesystem at $mp, so refusing to risk formatting."
+      mapfile -t -O 1 sources <<<"$members"
     fi
     for src in "${sources[@]}"; do
       if [[ -z $(backing_disks "$src") ]]; then
@@ -154,16 +163,17 @@ unmount_existing_target_mounts() {
 # progress output goes to stderr.
 partition_and_format_disk() {
   local disk=$1 part
+  # Every step is checked: this runs inside $(...), where set -e doesn't apply.
   log_info "Partitioning $disk with GPT and formatting Btrfs label 'data'..." >&2
-  parted -s -a optimal "$disk" mklabel gpt mkpart data btrfs 1MiB 100% >&2
-  partprobe "$disk" >&2
-  udevadm settle >&2
+  parted -s -a optimal "$disk" mklabel gpt mkpart data btrfs 1MiB 100% >&2 || die "Partitioning $disk failed."
+  partprobe "$disk" >&2 || die "partprobe $disk failed."
+  udevadm settle >&2 || die "udevadm settle failed."
 
   part=$(lsblk -lnro PATH,TYPE "$disk" | awk '$2 == "part" {print $1; exit}')
   [[ -n "$part" && -b "$part" ]] || die "Failed to locate newly created partition on $disk."
-  mkfs.btrfs -f -L data "$part" >&2
-  udevadm trigger --name-match="${part##*/}" >&2
-  udevadm settle >&2
+  mkfs.btrfs -f -L data "$part" >&2 || die "Formatting $part failed."
+  udevadm trigger --name-match="${part##*/}" >&2 || die "udevadm trigger failed."
+  udevadm settle >&2 || die "udevadm settle failed."
   printf '%s\n' "$part"
 }
 
@@ -289,7 +299,8 @@ configure_user_links() {
 # allowed for those two; every other error, and any parse error, fails.
 verify_rendered_fstab() {
   local report
-  report=$(findmnt --verify --tab-file "$1" 2>&1) && return 0
+  # LC_ALL=C: the messages matched below are util-linux's untranslated ones.
+  report=$(LC_ALL=C findmnt --verify --tab-file "$1" 2>&1) && return 0
   awk -v a="$MOUNT_DATA" -v b="$MOUNT_SNAPSHOTS" '
     /parse error/ && $1 + 0 > 0 { bad = 1 }
     /^[^ ]/ { target = $0; next }
@@ -389,7 +400,7 @@ main() {
   unmount_existing_target_mounts "$disk"
 
   if (( do_format )); then
-    part=$(partition_and_format_disk "$disk")
+    part=$(partition_and_format_disk "$disk") || die "Preparing $disk failed; see the messages above."
   else
     part=$(locate_existing_btrfs_partition "$disk")
   fi

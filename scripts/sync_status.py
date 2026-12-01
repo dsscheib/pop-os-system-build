@@ -23,8 +23,6 @@ import chezmoi_capture  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 FETCH_TIMEOUT = 30
 COMMIT_MESSAGE = 'Capture agent memories and Mise updates'
-# Mise files `update` rewrites (the ai step bumps AI tools in them), relative to $HOME.
-MISE_FILES = ('.config/mise/config.toml', '.config/mise/mise.lock')
 
 
 @dataclass
@@ -208,17 +206,6 @@ def dotfiles_source():
     return source if result.returncode == 0 and (source / '.git').exists() else None
 
 
-def committable(home):
-    """Source paths `update` may commit for you: captured areas and the Mise config it bumps."""
-    paths = chezmoi_capture.source_areas(home)
-    root = Path(chezmoi_capture.chezmoi('source-path').stdout.strip())
-    for name in MISE_FILES:
-        result = chezmoi_capture.chezmoi('source-path', str(home / name), check=False)
-        if result.returncode == 0:
-            paths.append(str(Path(result.stdout.strip()).relative_to(root)))
-    return paths
-
-
 def chezmoi_update():
     return subprocess.run(['chezmoi', 'update'], check=False).returncode == 0
 
@@ -239,7 +226,6 @@ def sync_dotfiles(ask):
     if state is None:
         return 0
     ask = ask and interactive()
-    areas = committable(Path(os.environ['HOME']))
     if state.fetch_error:
         print(f"[WARN] Couldn't check GitHub for newer dotfiles ({state.fetch_error}).")
     if state.behind:
@@ -252,14 +238,16 @@ def sync_dotfiles(ask):
             print("[ERROR] 'chezmoi update' failed; fix what it reported, then run this again.", file=sys.stderr)
             return 1
         state = git_state(source, fetch=False)
-    captured = [p for p in state.changed if any(Path(p).is_relative_to(area) for area in areas)]
+    # Exactly the files capture handles (by their target, not by folder) and the Mise config.
+    captured = [p for p in state.changed if chezmoi_capture.is_committable(p)]
     other = [p for p in state.changed if p not in captured]
     if captured:
         print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2, limit=None)}')
         if ask and confirm('Commit them?'):
             # Commit exactly the listed paths: anything else already staged stays staged, uncommitted.
-            if not (run_step(source, 'add', '--all', '--', *captured)
-                    and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE, '--', *captured)):
+            if not (run_step(source, '--literal-pathspecs', 'add', '--all', '--', *captured)
+                    and run_step(source, '--literal-pathspecs', 'commit', '--quiet', '-m', COMMIT_MESSAGE,
+                                 '--', *captured)):
                 return 1
             print('Committed.')
             state.ahead += 1

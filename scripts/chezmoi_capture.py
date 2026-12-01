@@ -86,6 +86,57 @@ def plan(home):
     return outermost(add), outermost(forget), untracked, anchors
 
 
+# Chezmoi source-name attributes, stripped (in any order) to get the target name.
+SOURCE_PREFIXES = ('after_', 'before_', 'create_', 'empty_', 'encrypted_', 'exact_', 'executable_', 'external_',
+                   'literal_', 'modify_', 'once_', 'onchange_', 'private_', 'readonly_', 'remove_', 'run_',
+                   'symlink_')
+# Targets `update` may commit besides the capture areas: the Mise config it bumps.
+MISE_TARGETS = ('.config/mise/config.toml', '.config/mise/mise.lock')
+
+
+def source_to_target(path):
+    """The target path, relative to $HOME, of a source path relative to the source root.
+
+    Works from the name alone, so it also covers files deleted from the source.
+    """
+    parts = []
+    for part in Path(path).parts:
+        while True:
+            for prefix in SOURCE_PREFIXES:
+                if part.startswith(prefix):
+                    part = part[len(prefix):]
+                    break
+            else:
+                break
+        if part.startswith('dot_'):
+            part = '.' + part[4:]
+        for suffix in ('.tmpl', '.age', '.literal'):
+            part = part.removesuffix(suffix)
+        parts.append(part)
+    return str(Path(*parts))
+
+
+def is_committable(source_path):
+    """Whether `update` may commit this changed source path: a captured file or the Mise config."""
+    target = source_to_target(source_path)
+    return target in MISE_TARGETS or any(in_root(target, pattern) for _, pattern in AREAS)
+
+
+def changed_source_paths(source):
+    """Paths with uncommitted changes in the Chezmoi source, one per file."""
+    out = subprocess.run(['git', '-C', str(source), 'status', '--porcelain', '-z', '--untracked-files=all'],
+                         text=True, capture_output=True, check=True).stdout
+    entries, paths, index = out.split('\0'), [], 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) >= 4:
+            paths.append(entry[3:])
+            if entry[0] in 'RC':
+                index += 1  # A rename or copy is followed by its old path.
+    return paths
+
+
 def source_areas(home, anchors=None):
     """Captured areas the dotfiles manage, as paths relative to the Chezmoi source."""
     if anchors is None:
@@ -98,17 +149,23 @@ def source_areas(home, anchors=None):
             for anchor in anchors]
 
 
-def commit_hint_for(areas):
-    """A command that commits only these source paths, never stray files elsewhere in the source."""
-    paths = ' '.join(shlex.quote(a) for a in areas)
-    # `commit -- <paths>` commits only those paths, even if something else is staged.
-    return (f"Commit when ready: chezmoi git -- add --all -- {paths} && "
-            f"chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' -- {paths} && "
+def commit_hint_for(paths):
+    """A command that commits exactly these source paths, never anything else in the source."""
+    quoted = ' '.join(shlex.quote(p) for p in paths)
+    # --literal-pathspecs: names are files, never patterns. `commit -- <paths>` commits only
+    # those paths, even if something else is staged.
+    return (f"Commit when ready: chezmoi git -- --literal-pathspecs add --all -- {quoted} && "
+            f"chezmoi git -- --literal-pathspecs commit -m 'Capture agent memories and Mise lockfiles' -- {quoted} && "
             "chezmoi git -- push (it sends every unpushed commit; check them with: chezmoi git -- log @{u}..)")
 
 
 def commit_hint(anchors):
-    return commit_hint_for(source_areas(None, anchors))
+    source = Path(chezmoi('source-path').stdout.strip())
+    try:
+        paths = [p for p in changed_source_paths(source) if is_committable(p)]
+    except subprocess.CalledProcessError:
+        return ''  # The source isn't a git repository: nothing to commit with.
+    return commit_hint_for(paths) if paths else ''
 
 
 def main(argv=None):

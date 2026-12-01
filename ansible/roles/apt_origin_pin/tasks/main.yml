@@ -18,8 +18,9 @@
 - name: Limit which packages this APT repository supplies - {{ apt_origin_pin_origin }}
   ansible.builtin.copy:
     content: |
-      # Managed by pop-os-system-build. Only these packages may come from
-      # {{ apt_origin_pin_origin }}; anything else it offers ranks below the distribution.
+      # Managed by pop-os-system-build. These packages come from {{ apt_origin_pin_origin }}
+      # as usual; anything else it offers ranks below the distribution, so it can't
+      # replace a distribution package.
       Package: {{ apt_origin_pin_packages | join(' ') }}
       Pin: origin {{ apt_origin_pin_origin }}
       Pin-Priority: 500

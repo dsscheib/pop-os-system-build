@@ -253,6 +253,23 @@ class HibernationTests(unittest.TestCase):
         self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
         self.assertFalse(self.setup.path(hibernation.REBUILD_PENDING).exists())
 
+    def test_a_run_that_stops_after_changing_resume_still_rebuilds_next_time(self):
+        original_write = self.setup.write
+
+        def stop_at_the_sleep_hook(name, *args, **kwargs):
+            if name == hibernation.S2H_HOOK:
+                raise OSError('interrupted')
+            return original_write(name, *args, **kwargs)
+
+        self.setup.write = stop_at_the_sleep_hook
+        with self.assertRaises(OSError):
+            self.setup.configure()
+        self.assertTrue(self.setup.path(hibernation.REBUILD_PENDING).exists())
+        self.setup.write = original_write
+        self.setup.calls.clear()
+        self.setup.configure()
+        self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
+
     def test_replacing_an_older_sleep_hook_leaves_no_second_hook(self):
         # systemd-sleep runs every executable in the hook directory, so a backup
         # copy of the old hook would run as well.

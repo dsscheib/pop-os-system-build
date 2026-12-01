@@ -197,10 +197,20 @@ ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml \
 
 echo "=== [4b] Probe flatpak behavior in container (expected: report cleanly if no session dbus) ==="
 set +e
-ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml --tags flatpak
+flatpak_out=$(ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml --tags flatpak 2>&1)
 flatpak_rc=$?
 set -e
+printf '%s\n' "$flatpak_out"
 echo "Flatpak container probe exit code: $flatpak_rc"
+# A container has no D-Bus, so installing apps fails with "Could not connect". That is
+# the only acceptable failure: the Flathub remote must still have been configured.
+if (( flatpak_rc != 0 )); then
+  if ! grep -q 'Failed to install .*: Could not connect' <<<"$flatpak_out" \
+      || grep -A2 'Configure user Flathub remote' <<<"$flatpak_out" | grep -q 'fatal:'; then
+    echo "Flatpak role failed for a reason other than the container's missing D-Bus." >&2
+    exit 1
+  fi
+fi
 
 echo "=== [5/10] Run mise run check (0 skipped dependencies) inside converged container ==="
 mise run check
@@ -222,7 +232,7 @@ for cmd in chezmoi nvim rclone starship herdr; do
 done
 # Step 5 ran before chezmoi existed, so its capture tests were skipped: run them now.
 capture_out=$(python3 -m unittest tests.test_chezmoi_capture -v 2>&1) || { printf '%s\n' "$capture_out" >&2; exit 1; }
-if grep -q 'skipped' <<<"$capture_out"; then
+if grep -q 'skipped=' <<<"$capture_out"; then  # unittest's summary, e.g. "OK (skipped=4)"
   printf '%s\n' "$capture_out" >&2
   echo "Chezmoi capture tests were skipped even though chezmoi is installed." >&2
   exit 1

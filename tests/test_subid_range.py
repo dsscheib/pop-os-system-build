@@ -42,8 +42,16 @@ class SubidRangeTests(unittest.TestCase):
     def test_an_overlap_is_fixed_by_removing_the_bad_range_too(self):
         result = subid.check('me', names={'me', '1000'},
                              files=self.files('ubuntu:100000:65536\nme:100000:65536\n'))
-        self.assertEqual(result['command'], 'sudo usermod --del-subuids 100000-165535 --del-subgids 100000-165535 '
-                                            '--add-subuids 165536-231071 --add-subgids 165536-231071 me')
+        self.assertIn('sudo usermod --del-subuids 100000-165535 --del-subgids 100000-165535 '
+                      '--add-subuids 165536-231071 --add-subgids 165536-231071 me', result['command'])
+        # Containers are stopped first and migrated after, with a warning.
+        self.assertTrue(result['command'].startswith('podman stop --all && '))
+        self.assertIn('podman system migrate', result['command'])
+        self.assertIn('back up container data first', result['command'])
+
+    def test_a_duplicated_range_is_not_counted_twice(self):
+        result = subid.check('me', names={'me', '1000'}, files=self.files('me:100000:40000\n1000:100000:40000\n'))
+        self.assertIn('fewer than 65536', result['problems'][0])
 
     def test_entries_by_numeric_uid_count_as_the_users(self):
         self.assertTrue(subid.check('me', names={'me', '1000'}, files=self.files('1000:165536:65536\n'))['ok'])

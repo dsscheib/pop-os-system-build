@@ -45,7 +45,8 @@ def check(user, files, names=None):
     for path in files:
         ranges = read_ranges(path)
         highest = max([highest] + [start + count for _, start, count in ranges])
-        mine = [(start, count) for owner, start, count in ranges if owner in names]
+        # The same range listed twice (by name and by UID, say) counts once.
+        mine = list(dict.fromkeys((start, count) for owner, start, count in ranges if owner in names))
         if not mine:
             problems.append(f'{user} has no range in {path}')
             continue
@@ -64,6 +65,11 @@ def check(user, files, names=None):
         flag = '--del-subuids' if path.endswith('subuid') else '--del-subgids'
         removals.append(f'{flag} {start}-{start + count - 1}')
     command = ' '.join(['sudo usermod', *removals, f'--add-subuids {first}-{last} --add-subgids {first}-{last}', user])
+    if removals:
+        # Moving an existing range changes who owns your container files' IDs.
+        command = ('podman stop --all && ' + command + ' && podman system migrate'
+                   ' (this moves your containers to new IDs: back up container data first; images may need'
+                   ' pulling again)')
     return {'ok': not problems, 'problems': problems, 'command': command}
 
 

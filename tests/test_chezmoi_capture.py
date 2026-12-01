@@ -75,6 +75,11 @@ class CaptureTests(unittest.TestCase):
             self.write(name, text)
         self.chezmoi('add', *(str(self.home / name) for name in (
             '.claude/projects/tracked/memory', '.codex/memories', '.config/mise/locks', '.bashrc')))
+        # A real dotfiles source is a git repository.
+        git = ['git', '-C', str(self.source), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid']
+        subprocess.run(git[:3] + ['init', '-q'], check=True)
+        subprocess.run(git + ['add', '-A'], check=True)
+        subprocess.run(git + ['commit', '-q', '-m', 'init'], check=True)
 
     def write(self, name, text):
         path = self.home / name
@@ -109,9 +114,14 @@ class CaptureTests(unittest.TestCase):
 
         out = self.run_capture()
         self.assertIn('Captured deletion: ~/.config/mise/locks/npm-tool/1.0.0', out)
-        self.assertNotIn('1.0.0/package.json', out)  # Only the outermost deleted folder.
-        # The hint stages only the captured areas, never stray files elsewhere in the source.
-        self.assertIn("chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude/projects dot_codex/memories dot_config/mise/locks &&", out)
+        report = '\n'.join(line for line in out.splitlines() if not line.startswith('Commit when ready'))
+        self.assertNotIn('1.0.0/package.json', report)  # Only the outermost deleted folder is reported.
+        # The hint names exactly the captured files, never stray files elsewhere in the source.
+        hint = next(line for line in out.splitlines() if line.startswith('Commit when ready'))
+        self.assertIn("--literal-pathspecs commit -m 'Capture agent memories and Mise lockfiles' --", hint)
+        self.assertIn('dot_claude/projects/tracked/memory/MEMORY.md', hint)
+        self.assertIn('dot_codex/memories/rollout_summaries/old.md', hint)  # Deletions too.
+        self.assertNotIn('dot_bashrc', hint)
         self.assertNotIn('add -A', out)
         self.assertEqual(self.source_text('.claude/projects/tracked/memory/MEMORY.md'),
                          'tracked, edited by Claude\n')

@@ -23,20 +23,48 @@
       tags:
         - always
 
+    - name: Verify the Btrfs layout Snapper needs, before anything changes
+      ansible.builtin.include_role:
+        name: snapper
+        tasks_from: layout.yml
+        apply:
+          tags:
+            - always
+      # Only when the snapper role will run: not with --skip-tags snapper, and not for
+      # `mise run role <other>` (its tasks are tagged, so --tags must select them).
+      when:
+        - enable_snapper | bool
+        - "'snapper' not in ansible_skip_tags"
+        - "'all' in ansible_run_tags or 'snapper' in ansible_run_tags or 'tagged' in ansible_run_tags"
+      tags:
+        - always
+
+    - name: Check which legacy APT sources already have their replacement
+      ansible.builtin.stat:
+        path: "{{ item.replacement }}"
+        get_checksum: false
+      loop: "{{ legacy_apt_sources }}"
+      register: playbook_legacy_apt_replacements
+      tags:
+        - always
+
+    - name: Remove legacy APT sources whose replacement exists, before anything reads the APT cache
+      ansible.builtin.file:
+        path: "{{ item.item.legacy }}"
+        state: absent
+      loop: "{{ playbook_legacy_apt_replacements.results }}"
+      loop_control:
+        label: "{{ item.item.legacy }}"
+      when: item.stat.exists
+      become: true
+      tags:
+        - always
+
     # Earlier versions cached facts here, including the whole shell environment.
     - name: Remove the old on-disk Ansible fact cache
       ansible.builtin.file:
         path: "{{ workstation_home }}/.cache/pop-workstation-ansible-facts"
         state: absent
-      tags:
-        - always
-
-    - name: Remove legacy vendor APT source files before anything reads the APT cache
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop: "{{ legacy_apt_source_files }}"
-      become: true
       tags:
         - always
 
@@ -62,21 +90,6 @@
       tags:
         - always
 
-    - name: Verify the Btrfs layout Snapper needs, before anything changes
-      ansible.builtin.include_role:
-        name: snapper
-        tasks_from: layout.yml
-        apply:
-          tags:
-            - always
-      # Only when the snapper role will run: not with --skip-tags snapper, and not for
-      # `mise run role <other>` (its tasks are tagged, so --tags must select them).
-      when:
-        - enable_snapper | bool
-        - "'snapper' not in ansible_skip_tags"
-        - "'all' in ansible_run_tags or 'snapper' in ansible_run_tags"
-      tags:
-        - always
 
   roles:
     - role: system

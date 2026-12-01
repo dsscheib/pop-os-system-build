@@ -156,18 +156,19 @@ class AuthScriptTests(unittest.TestCase):
         chezmoi = bin_dir / 'chezmoi'
         chezmoi.write_text('#!/usr/bin/env bash\n'
                            'printf "%s\\n" "$*" > "$HOME/chezmoi.argv"\n'
-                           'printf "%s" "${GITHUB_TOKEN-unset}" > "$HOME/chezmoi.token"\n'
+                           'printf "%s|%s" "${MISE_GITHUB_TOKEN-unset}" "${GITHUB_TOKEN-unset}" > "$HOME/chezmoi.token"\n'
                            'printf "%s|%s|%s" "${GIT_CONFIG_COUNT-unset}" "${GIT_CONFIG_KEY_0-unset}" '
                            '"${GIT_CONFIG_VALUE_0-unset}" > "$HOME/chezmoi.gitconfig"\n')
         chezmoi.chmod(0o755)
 
         res = self.bash(
-            'auth_chezmoi; printf "after=%s" "${GITHUB_TOKEN-unset}"',
+            'auth_chezmoi; printf "after=%s" "${MISE_GITHUB_TOKEN-unset}"',
             env={'PATH': f'{bin_dir}:/usr/bin:/bin', 'GITHUB_TOKEN': '',
                  'DOTFILES_REPO': 'https://github.com/example/dotfiles.git'},
         )
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual((self.root / 'chezmoi.token').read_text(), 'tok-123')
+        # Only Mise's own variable carries it; the generic GITHUB_TOKEN stays empty.
+        self.assertEqual((self.root / 'chezmoi.token').read_text(), 'tok-123|')
         # The gh credential helper must reach git (regression: quoted assignments ran as a command).
         self.assertEqual((self.root / 'chezmoi.gitconfig').read_text(),
                          '1|credential.https://github.com.helper|!gh auth git-credential')
@@ -240,6 +241,7 @@ class AuthScriptTests(unittest.TestCase):
             'elif [[ "$1 ${2:-}" == "config reconnect" ]]; then\n'
             '  [[ -z ${RECONNECT_FAIL:-} ]] || exit 1\n'
             '  [[ -z ${RECONNECT_INTERRUPT:-} ]] || { kill -INT "$PPID"; sleep 1; exit 1; }\n'
+            '  [[ -z ${RECONNECT_ALSO_EDITS:-} ]] || echo "# edited meanwhile" >> "$RECONNECT_ALSO_EDITS"\n'
             '  printf "token = {\\"access_token\\":\\"new\\"}\\n" >> "$RCLONE_CONFIG"\n'
             'fi\n'
         )
@@ -325,6 +327,24 @@ class AuthScriptTests(unittest.TestCase):
         self.assertEqual((self.root / 'rclone.conf').read_text(), before)
         self.assertEqual(list(self.root.glob('.rclone.conf.sign-in.*')), [])
 
+    def test_gdrive_refuses_a_symlinked_rclone_config(self):
+        real = self.root / 'real.conf'
+        real.write_text('[other]\ntype = s3\n')
+        (self.root / 'rclone.conf').symlink_to(real)
+        rc, output = self.run_remote_setup()
+        self.assertEqual(rc, 1)
+        self.assertIn('is a symlink or not a regular file', output)
+        self.assertNotIn('reconnect', self.rclone_log())
+        self.assertTrue((self.root / 'rclone.conf').is_symlink())
+
+    def test_gdrive_never_overwrites_a_config_changed_during_sign_in(self):
+        (self.root / 'rclone.conf').write_text('[gdrive]\ntype = drive\nclient_id = old\n')
+        rc, output = self.run_remote_setup(RECONNECT_ALSO_EDITS=str(self.root / 'rclone.conf'))
+        self.assertEqual(rc, 1)
+        self.assertIn('changed while you were signing in', output)
+        self.assertIn('edited meanwhile', (self.root / 'rclone.conf').read_text())
+        self.assertEqual(list(self.root.glob('.rclone.conf.sign-in.*')), [])
+
     def test_gdrive_rotated_client_secret_needs_signing_in_again(self):
         (self.root / 'rclone.conf').write_text('[gdrive]\ntype = drive\nclient_id = cid-123\n'
                                                'client_secret = old-secret\ntoken = {"a":"b"}\n')
@@ -355,7 +375,8 @@ class AuthScriptTests(unittest.TestCase):
             '  if [[ -n ${UNIT_LINE:-} ]]; then printf "%s\\n" "$UNIT_LINE"; fi\n'
             '  exit 0\n'
             'fi\n'
-            '[[ $2 == is-active ]] && { [[ -n ${STILL_ACTIVE:-} ]]; exit; }\n'
+            '[[ $2 == is-active ]] && exit "${IS_ACTIVE_RC:-3}"\n'
+            '[[ $2 == cat ]] && { printf "%s\\n" "$UNIT_TEXT"; exit 0; }\n'
             'exit "${ENABLE_RC:-0}"\n'
         )
         (bin_dir / 'systemctl').chmod(0o755)
@@ -368,7 +389,10 @@ class AuthScriptTests(unittest.TestCase):
         digest = hashlib.sha256(filters.read_bytes()).hexdigest()
         if marker:
             marker_file.write_text(f'gdrive: {self.root / "GoogleDrive"} filters={digest}\n')
+        unit = (f'[Service]\nExecStart={self.root}/.local/share/mise/shims/rclone bisync "gdrive:" '
+                f'"{self.root / "GoogleDrive"}" --resilient --filters-file "{filters}" --verbose')
         return dict({
+            'UNIT_TEXT': unit,
             'PATH': f'{bin_dir}:/usr/bin:/bin',
             'XDG_STATE_HOME': str(state_dir),
             'GDRIVE_OAUTH_ENV': str(self.root / 'missing.env'),
@@ -407,10 +431,12 @@ class AuthScriptTests(unittest.TestCase):
         self.assertIn('--user stop rclone-gdrive-bisync.service', (self.root / 'systemctl.log').read_text())
 
     def test_auth_gdrive_never_resyncs_while_a_sync_still_runs(self):
-        env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1', STILL_ACTIVE='1')
-        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
-        self.assertEqual(res.returncode, 1)
-        self.assertIn("Couldn't stop the Google Drive sync", res.stderr)
+        for still in ('0', '1'):  # Running, or systemctl couldn't say: neither counts as stopped.
+            with self.subTest(is_active_rc=still):
+                env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1', IS_ACTIVE_RC=still)
+                res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("Couldn't confirm the Google Drive sync stopped", res.stderr)
         self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
 
     def test_auth_gdrive_refuses_a_different_rclone_config_than_the_timer_uses(self):

@@ -82,6 +82,11 @@ class DoctorTests(unittest.TestCase):
             doctor.check_firmware()
         with self.run_returning(0, 'not json'), self.assertRaises(doctor.NotChecked):
             doctor.check_firmware()
+        with self.run_returning(1, '{"Error": {"Message": "daemon not running"}}'), self.assertRaises(doctor.NotChecked):
+            doctor.check_firmware()
+        with mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=None), \
+                self.assertRaises(doctor.NotChecked):
+            doctor.check_chezmoi_apply()
 
     def test_dev_tools_report_uses_mise_json(self):
         with self.run_returning(0, json.dumps({'node': {}})):

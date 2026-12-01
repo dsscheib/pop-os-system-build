@@ -186,7 +186,9 @@ class MergeLazyLockTests(unittest.TestCase):
         self.assertTrue(pinned['changed'])
         self.assertEqual(pinned['head'], back['head'])
 
-        # A branch deleted upstream is an error, not a stale checkout.
+        # A branch deleted upstream is an error, not a stale checkout, even if a local
+        # branch of that name exists.
+        _git(dest, 'branch', 'v6', 'HEAD')
         _git(work, 'push', 'origin', '--delete', 'v6')
         with self.assertRaises(RuntimeError):
             mll.sync_repo(str(remote), str(dest), ref='v6')

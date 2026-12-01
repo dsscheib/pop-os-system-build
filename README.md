@@ -165,7 +165,7 @@ Use any of these names with `mise run role <name>`:
 
 | Role (extra tags) | What it sets up |
 | :--- | :--- |
-| `system` | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
+| `system` | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place; `mise run role system` upgrades too, with snapshots only if the Snapper hook is already installed), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
 | `snapper` | Snapper root snapshots, `snapper-rollback`, snapshots around APT upgrades, optional hibernation |
 | `toolchains` (`gcc`, `llvm`, `arm`, `avr`, `riscv`) | Newest GCC/G++ and LLVM/Clang (from `apt.llvm.org`), linked into `~/.local/bin`, plus ARM, AVR and RISC-V cross-compilers |
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |
@@ -221,7 +221,7 @@ This does the same job as the `snapper` role, for a machine where you don't want
 | :--- | :--- |
 | `mise: command not found` right after bootstrap | `export PATH="$HOME/.local/bin:$PATH"`, or log out and back in |
 | `apply` stops with "Root must mount /@ and /.snapshots must mount /@snapshots…" | Your root isn't the Btrfs layout from step 1. Set `enable_snapper: false` in `local.yml`, or convert the disk from a live USB. |
-| The containers role asks for subordinate IDs | Run the `sudo usermod --add-subuids … --add-subgids …` command it prints, then `mise run role containers` |
+| The containers role asks for subordinate IDs | If your account has none, run the `sudo usermod --add-subuids … --add-subgids …` command it prints (the range is free on this machine), then `mise run role containers`. If your range overlaps another account's, the printed command also moves your containers to a new range: stop them and back up their data first, as it says, because files they own change IDs |
 | Chezmoi can't decrypt files during `mise run auth` | Your age key isn't at `~/.config/chezmoi/key.txt` (see step 3) |
 | `apply` stops with "'chezmoi apply' would stop to ask about these files…" | AI memory files and Mise lockfiles are copied into your dotfiles automatically, so this is another file: an app rewrote a dotfile, for example a COSMIC Terminal window opened before the fonts were installed resets `font_name`. Close and reopen that app. The message shows what changed in each file and the two commands to choose from: keep the dotfiles version (`chezmoi apply --force ~/<path>`) or keep yours (`chezmoi re-add ~/<path>`) |
 | `apply` warns that this repo is out of step and asks "Go on anyway?" | Your clone is behind GitHub, has uncommitted changes, or is on another branch. Answer `n` and run the fixes it prints, or `y` if you're testing a branch on purpose. See [docs/updating.md](docs/updating.md#this-repo-is-out-of-step) |

@@ -28,7 +28,7 @@ class SnapperLayoutTests(unittest.TestCase):
         self.assertEqual(preflight[0]['when'], [
             'enable_snapper | bool',
             "'snapper' not in ansible_skip_tags",
-            "'all' in ansible_run_tags or 'snapper' in ansible_run_tags",
+            "'all' in ansible_run_tags or 'snapper' in ansible_run_tags or 'tagged' in ansible_run_tags",
         ])
         main = yaml.safe_load((REPO / 'ansible/roles/snapper/tasks/main.yml').read_text())
         self.assertNotIn('Verify @ and @snapshots Btrfs mount layout', [t['name'] for t in main])
@@ -74,8 +74,8 @@ class SnapperLayoutTests(unittest.TestCase):
             playbook.write_text(probe)
             env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
                        ANSIBLE_NOCOLOR='1')
-            for args, runs in (([], True), (['--tags', 'snapper'], True), (['--skip-tags', 'snapper,systemd_live'], False),
-                               (['--tags', 'browsers'], False)):
+            for args, runs in (([], True), (['--tags', 'snapper'], True), (['--tags', 'tagged'], True),
+                               (['--skip-tags', 'snapper,systemd_live'], False), (['--tags', 'browsers'], False)):
                 with self.subTest(args=args):
                     result = subprocess.run(['ansible-playbook', str(playbook), *args], env=env,
                                             capture_output=True, text=True, timeout=120)

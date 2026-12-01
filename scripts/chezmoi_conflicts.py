@@ -90,17 +90,28 @@ def chezmoi_diff(path):
     return result.stdout if result.returncode == 0 else None
 
 
-def describe(path, diff_text, source):
+def world_readable(path):
+    """Whether ~/`path` on disk is readable by every account (so printing it reveals nothing new)."""
+    try:
+        return bool(os.stat(Path(os.environ['HOME']) / path).st_mode & 0o004)
+    except OSError:
+        return False
+
+
+def describe(path, diff_text, source, readable=None):
     """Lines describing one changed file: what changed, and the two ways out."""
     target = f'~/{path}'
     lines = [target]
+    readable = world_readable(path) if readable is None else readable
     # Contents are shown only for plain, world-readable dotfiles: anything else may hold
     # a secret that no pattern can recognize, and this message lands in scrollback.
     if not source:
         lines.append(f"  (Couldn't tell how your dotfiles build it, so not shown here. See it with: chezmoi diff {target})")
     elif 'encrypted_' in source:
         lines.append(f'  (Encrypted in your dotfiles, so not shown here. See it with: chezmoi diff {target})')
-    elif 'private_' in source:
+    elif 'private_' in source or not readable:
+        # Judged by the dotfiles source and by the file on disk: a file only you can read
+        # may hold a secret no pattern recognizes.
         lines.append(f'  (A private file, so not shown here. See it with: chezmoi diff {target})')
     elif source.endswith('.tmpl'):
         # Templates often pull secrets from a password manager or Chezmoi data.
@@ -130,7 +141,7 @@ def describe(path, diff_text, source):
     return lines
 
 
-def explain(paths, diff=None, lookup=None):
+def explain(paths, diff=None, lookup=None, readable=None):
     """A message that shows what changed in each file and how to settle it."""
     diff = diff or chezmoi_diff
     lookup = lookup or source_name
@@ -139,7 +150,7 @@ def explain(paths, diff=None, lookup=None):
              "In each difference below, '-' lines are in the file now and would be removed, "
              "and '+' lines would be added.", '']
     for path in paths:
-        lines.extend(describe(path, diff(path), lookup(path)))
+        lines.extend(describe(path, diff(path), lookup(path), readable=readable(path) if readable else None))
         lines.append('')
     lines.append('Usually a program (often an installer) added something you already have in '
                  'your dotfiles, so dropping the local change is right. If you made the change on '

@@ -352,12 +352,27 @@
                  and (workstation_nvim_restored.content | default('') | b64decode | trim)
                      != (workstation_nvim_lock_stat.stat.checksum | default('')) }}
 
+        - name: Check whether Neovim is installed for the restore preview
+          ansible.builtin.command:
+            argv:
+              - which
+              - nvim
+          environment:
+            PATH: "{{ workstation_path }}"
+          register: workstation_nvim_preview_which
+          changed_when: false
+          failed_when: false
+          check_mode: false
+          when: ansible_check_mode
+
         - name: Report Neovim plugins that would be restored in check mode
           ansible.builtin.debug:
             msg: Would restore Neovim plugins to lazy-lock.json
           changed_when: true
           when:
             - ansible_check_mode
+            # Apply restores only with nvim installed (nvim_post_sync.yml).
+            - workstation_nvim_preview_which.rc == 0
             # The same conditions apply uses below.
             - >-
               (workstation_nvim_sync_result.changed | default(false)) | bool

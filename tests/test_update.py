@@ -280,6 +280,24 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('mise upgrade --bump npm:@github/copilot', self.calls())
 
+    def test_agy_still_updates_when_the_dotfiles_cannot_be_pulled(self):
+        self.mise_config(['npm:@openai/codex'])
+        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_update='exit 1')
+        self.stub('agy')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 1)  # Still reported: Codex wasn't bumped.
+        self.assertIn('agy update', self.calls())
+        self.assertFalse(any(c.startswith('mise upgrade') for c in self.calls()))
+
+    def test_no_dotfiles_pull_without_ai_tools_to_bump(self):
+        self.mise_config(['node'])
+        self.bump_stubs(self.dotfiles_repo(behind=1))
+        self.stub('agy')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('chezmoi update', self.calls())
+        self.assertIn('agy update', self.calls())
+
     def test_ai_step_skips_without_ai_tools(self):
         self.mise_config(['node'])
         self.stub('mise')

@@ -25,7 +25,7 @@
 
     - name: Download and extract pinned Arduino IDE archive
       when:
-        - not (desktop_apps_arduino_stat.stat.executable | default(false))
+        - not ((desktop_apps_arduino_stat.stat.executable | default(false)) and (desktop_apps_arduino_stat.stat.isreg | default(false)))
         - not ansible_check_mode
       block:
         - name: Create temporary workspace for Arduino IDE download
@@ -58,7 +58,9 @@
               {{ desktop_apps_arduino_tmpdir.path ~ '/extracted/arduino-ide_'
                  ~ pinned_downloads.arduino_ide.version ~ '_Linux_64bit/arduino-ide' }}
           register: desktop_apps_arduino_extracted_stat
-          failed_when: not (desktop_apps_arduino_extracted_stat.stat.executable | default(false))
+          failed_when: >-
+            not ((desktop_apps_arduino_extracted_stat.stat.executable | default(false))
+                 and (desktop_apps_arduino_extracted_stat.stat.isreg | default(false)))
 
         - name: Remove incomplete Arduino IDE directory if present
           ansible.builtin.file:
@@ -86,7 +88,7 @@
       changed_when: true
       when:
         - ansible_check_mode
-        - not (desktop_apps_arduino_stat.stat.executable | default(false))
+        - not ((desktop_apps_arduino_stat.stat.executable | default(false)) and (desktop_apps_arduino_stat.stat.isreg | default(false)))
 
     - name: Link active Arduino IDE directory
       ansible.builtin.file:
@@ -94,7 +96,7 @@
         dest: "{{ desktop_apps_arduino_link }}"
         state: link
         force: true
-      when: not ansible_check_mode or (desktop_apps_arduino_stat.stat.executable | default(false))
+      when: not ansible_check_mode or ((desktop_apps_arduino_stat.stat.executable | default(false)) and (desktop_apps_arduino_stat.stat.isreg | default(false)))
 
     - name: Install Arduino IDE wrapper script
       ansible.builtin.copy:
@@ -364,7 +366,7 @@
 
     - name: Download and extract Hyper Backup Explorer archive
       when:
-        - not (desktop_apps_hbe_stat.stat.executable | default(false))
+        - not ((desktop_apps_hbe_stat.stat.executable | default(false)) and (desktop_apps_hbe_stat.stat.isreg | default(false)))
         - not ansible_check_mode
       block:
         - name: Create temporary workspace for Hyper Backup Explorer download
@@ -395,7 +397,9 @@
           ansible.builtin.stat:
             path: "{{ desktop_apps_hbe_tmpdir.path }}/extracted/HyperBackupExplorer"
           register: desktop_apps_hbe_extracted_stat
-          failed_when: not (desktop_apps_hbe_extracted_stat.stat.executable | default(false))
+          failed_when: >-
+            not ((desktop_apps_hbe_extracted_stat.stat.executable | default(false))
+                 and (desktop_apps_hbe_extracted_stat.stat.isreg | default(false)))
 
         - name: Remove incomplete Hyper Backup Explorer directory if present
           ansible.builtin.file:
@@ -423,7 +427,7 @@
       changed_when: true
       when:
         - ansible_check_mode
-        - not (desktop_apps_hbe_stat.stat.executable | default(false))
+        - not ((desktop_apps_hbe_stat.stat.executable | default(false)) and (desktop_apps_hbe_stat.stat.isreg | default(false)))
 
     - name: Link active Hyper Backup Explorer directory
       ansible.builtin.file:
@@ -431,7 +435,7 @@
         dest: "{{ desktop_apps_hbe_link }}"
         state: link
         force: true
-      when: not ansible_check_mode or (desktop_apps_hbe_stat.stat.executable | default(false))
+      when: not ansible_check_mode or ((desktop_apps_hbe_stat.stat.executable | default(false)) and (desktop_apps_hbe_stat.stat.isreg | default(false)))
 
     - name: Install Hyper Backup Explorer wrapper script
       ansible.builtin.copy:

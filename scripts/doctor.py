@@ -58,7 +58,7 @@ def check_dotfiles():
 
 def check_chezmoi_apply():
     if sync_status.dotfiles_source() is None:
-        return []  # check_dotfiles already reports a missing setup.
+        raise NotChecked('your dotfiles are not set up here')
     code, status = run('chezmoi', 'status', cwd=os.environ.get('HOME'))
     if code != 0:
         return [Problem("Couldn't check whether your dotfiles are applied (chezmoi status failed)",
@@ -101,8 +101,10 @@ def check_firmware():
     if code is None:
         raise NotChecked('fwupdmgr is not installed')
     try:
-        devices = [d.get('Name', '?') for d in json.loads(out).get('Devices', []) if d.get('Releases')]
-    except (ValueError, AttributeError):
+        data = json.loads(out)
+        devices = [d.get('Name', '?') for d in data['Devices'] if d.get('Releases')]
+    except (ValueError, AttributeError, KeyError, TypeError):
+        # Includes an error answer ({"Error": ...}), which isn't "no updates".
         raise NotChecked("fwupdmgr's answer couldn't be read") from None
     if not devices:
         return []

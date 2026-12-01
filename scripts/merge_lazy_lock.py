@@ -56,7 +56,12 @@ def _resolve_ref(dest, ref):
     A bare branch name would resolve to the local branch, which `git fetch` never
     moves (and which doesn't exist at all for a non-default branch after a clone).
     """
-    for candidate in (f'refs/remotes/origin/{ref}', f'refs/tags/{ref}', ref):
+    candidates = [f'refs/remotes/origin/{ref}', f'refs/tags/{ref}']
+    # A bare name that is a local branch would be that stale branch (for example after
+    # its upstream branch was deleted); only accept a bare commit ID or the like.
+    if _git(dest, 'rev-parse', '--verify', '--quiet', f'refs/heads/{ref}', check=False).returncode != 0:
+        candidates.append(ref)
+    for candidate in candidates:
         result = _git(dest, 'rev-parse', '--verify', '--quiet', f'{candidate}^{{commit}}', check=False)
         if result.returncode == 0:
             return result.stdout.strip()

@@ -226,30 +226,49 @@ mise_config_tools() {
   done < "$1"
 }
 
+# Print the AI tools (AI_MISE_TOOLS) that this Mise config pins.
+ai_tools_in() {
+  local tool
+  local -a configured=()
+  mapfile -t configured < <(mise_config_tools "$1")
+  for tool in "${AI_MISE_TOOLS[@]}"; do
+    [[ " ${configured[*]} " == *" $tool "* ]] && printf '%s\n' "$tool"
+  done
+}
+
 step_ai() {
-  local tool config="$HOME/.config/mise/config.toml" rc=0 ran=0
-  local -a tools=() configured=()
+  local config="$HOME/.config/mise/config.toml" rc=0 ran=0 failed=0
+  local -a tools=()
   if command -v mise >/dev/null && [[ -f $config ]]; then
-    # Pull first (so two machines don't both commit the same bump), then read the
-    # tool list: the pull can change it.
-    sync_dotfiles_before_bump || return 1
-    mapfile -t configured < <(mise_config_tools "$config")
-    for tool in "${AI_MISE_TOOLS[@]}"; do
-      [[ " ${configured[*]} " == *" $tool "* ]] && tools+=("$tool")
-    done
+    mapfile -t tools < <(ai_tools_in "$config")
   fi
   if (( ${#tools[@]} > 0 )); then
     ran=1
-    (cd "$HOME" && mise upgrade --bump "${tools[@]}") || return 1
-    # The dotfiles step offers to commit and push the result.
-    save_mise_to_dotfiles --no-hint || rc=$?
-    (( rc == 0 || rc == 3 )) || return 1
+    # Pull first, so two machines don't both commit the same bump; then read the
+    # list again, because the pull can change it.
+    if sync_dotfiles_before_bump; then
+      mapfile -t tools < <(ai_tools_in "$config")
+      if (( ${#tools[@]} > 0 )); then
+        if (cd "$HOME" && mise upgrade --bump "${tools[@]}"); then
+          # The dotfiles step offers to commit and push the result.
+          save_mise_to_dotfiles --no-hint || rc=$?
+          (( rc == 0 || rc == 3 )) || failed=1
+        else
+          failed=1
+        fi
+      fi
+    else
+      log_warn "Codex and Copilot weren't bumped, because your dotfiles couldn't be brought up to date first."
+      failed=1
+    fi
   fi
-  # Antigravity updates itself; this just makes it current now rather than on its next run.
+  # Antigravity updates itself; this makes it current now rather than on its next run.
+  # It doesn't depend on the dotfiles, so a problem above doesn't stop it.
   if command -v agy >/dev/null; then
     ran=1
-    agy update || return 1
+    agy update || failed=1
   fi
+  (( ! failed )) || return 1
   (( ran )) || return 3
 }
 

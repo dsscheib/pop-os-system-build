@@ -81,7 +81,8 @@ index 1947862..e5fd5b8 100664
 -
 -export STM32_PRG_PATH=/opt/st/bin
 """
-        message = chezmoi_conflicts.explain(['.bashrc'], diff=lambda p: diff, lookup=lambda p: 'dot_bashrc')
+        message = chezmoi_conflicts.explain(['.bashrc'], diff=lambda p: diff, lookup=lambda p: 'dot_bashrc',
+                                            readable=lambda p: True)
         self.assertIn('-export STM32_PRG_PATH=/opt/st/bin', message)
         self.assertNotIn('index 1947862', message)  # File headers are noise here.
         self.assertIn('chezmoi apply --force ~/.bashrc', message)
@@ -99,13 +100,14 @@ index 1947862..e5fd5b8 100664
         diff = ('-export PATH=$HOME/bin:$PATH\n'
                 '+export OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456\n'
                 '+gh auth token is ghp_abcdefghijklmnopqrstuvwxyz0123456789\n')
-        message = chezmoi_conflicts.explain(['.bashrc'], diff=lambda p: diff, lookup=lambda p: 'dot_bashrc')
+        message = chezmoi_conflicts.explain(['.bashrc'], diff=lambda p: diff, lookup=lambda p: 'dot_bashrc',
+                                            readable=lambda p: True)
         self.assertIn('-export PATH=$HOME/bin:$PATH', message)
         self.assertNotIn('sk-abcdef', message)
         self.assertNotIn('ghp_abcdef', message)
         self.assertEqual(message.count('+(line hidden: it looks like it holds a secret)'), 2)
         message = chezmoi_conflicts.explain(['.netrc'], diff=lambda p: '+machine x password hunter2\n',
-                                            lookup=lambda p: 'dot_netrc.tmpl')
+                                            lookup=lambda p: 'dot_netrc.tmpl', readable=lambda p: True)
         self.assertNotIn('hunter2', message)
         self.assertIn('Built from a template', message)
 
@@ -119,11 +121,27 @@ index 1947862..e5fd5b8 100664
                 self.assertIn(reason, message)
                 self.assertIn('chezmoi diff ~/.netrc', message)
 
+    def test_a_file_only_you_can_read_is_never_shown_even_with_a_plain_source(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            secret = Path(home) / '.apikey'
+            secret.write_text('opaque\n')
+            secret.chmod(0o600)
+            with mock.patch.dict('os.environ', {'HOME': home}):
+                message = chezmoi_conflicts.explain(['.apikey'], diff=lambda p: '+opaque-unlabelled-value\n',
+                                                    lookup=lambda p: 'dot_apikey')
+                self.assertNotIn('opaque-unlabelled-value', message)
+                self.assertIn('A private file', message)
+                secret.chmod(0o644)  # World-readable: showing it reveals nothing new.
+                self.assertIn('opaque-unlabelled-value', chezmoi_conflicts.explain(
+                    ['.apikey'], diff=lambda p: '+opaque-unlabelled-value\n', lookup=lambda p: 'dot_apikey'))
+
     def test_explain_reports_permission_only_and_long_changes(self):
         mode_only = 'diff --git a/x b/x\nold mode 040755\nnew mode 040775\n'
         long_diff = ''.join(f'+line {n}\n' for n in range(100))
         diffs = {'.config/systemd/user': mode_only, '.big': long_diff, '.gone': None}
-        message = chezmoi_conflicts.explain(list(diffs), diff=diffs.get, lookup=lambda p: 'dot_x')
+        message = chezmoi_conflicts.explain(list(diffs), diff=diffs.get, lookup=lambda p: 'dot_x',
+                                            readable=lambda p: True)
         self.assertIn('(Only its permissions differ.)', message)
         self.assertIn('+line 39', message)
         self.assertNotIn('+line 40', message)

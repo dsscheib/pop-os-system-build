@@ -770,6 +770,33 @@ printf '[%s]' "$part"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f'[{device}]')
 
+    def test_secondary_btrfs_refuses_an_unlistable_btrfs_root_or_unknown_root(self):
+        for btrfs_body, source in (('return 1', '/dev/nvme0n1p2'), ('return 0', '/dev/nvme0n1p2'), ('return 0', 'overlay')):
+            with self.subTest(btrfs=btrfs_body, source=source):
+                result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE"* ]]; then printf '/dev/nvme0n1p2 part\\n/dev/nvme0n1 disk\\n'; fi
+}
+findmnt() {
+  [[ "${@: -1}" == / ]] || return 1
+  if [[ "$*" == *FSTYPE* ]]; then echo btrfs; else echo "$ROOT_SOURCE"; fi
+}
+btrfs() { BTRFS_BODY; }
+verify_disk_is_secondary /dev/nvme1n1
+'''.replace('BTRFS_BODY', btrfs_body), script='preboot/setup_secondary_btrfs_drive.sh', env={'ROOT_SOURCE': source})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('refusing to risk formatting', result.stderr)
+
+    def test_secondary_btrfs_format_stops_at_the_first_failed_step(self):
+        result = self.bash('''
+parted() { return 1; }
+mkfs.btrfs() { echo MKFS-RAN >&2; }
+part=$(partition_and_format_disk /dev/fake) || echo STOPPED
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertIn('Partitioning /dev/fake failed', result.stderr)
+        self.assertNotIn('MKFS-RAN', result.stderr)
+
     def test_secondary_btrfs_checks_every_device_of_a_multi_device_root(self):
         result = self.bash('''
 lsblk() {
@@ -1345,8 +1372,11 @@ main "$1"
         play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
         names = [t['name'] for t in play['pre_tasks']]
         # Legacy sources go before anything reads the APT cache; installed packages come from dpkg.
-        self.assertLess(names.index('Remove legacy vendor APT source files before anything reads the APT cache'),
+        self.assertLess(names.index('Remove legacy APT sources whose replacement exists, before anything reads the APT cache'),
                         names.index('Read installed packages'))
+        # Removed only once replaced: until then it may be the app's only source.
+        cleanup = next(t for t in play['pre_tasks'] if t['name'].startswith('Remove legacy APT sources'))
+        self.assertEqual(cleanup['when'], 'item.stat.exists')
         dpkg = next(t for t in play['pre_tasks'] if t['name'] == 'Read installed packages')
         self.assertEqual(dpkg['ansible.builtin.command']['argv'][0], 'dpkg-query')
 
