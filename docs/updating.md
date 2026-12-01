@@ -54,7 +54,7 @@ update --only apt,flatpak         # run only some steps
 update --help                     # list every option
 ```
 
-`update` works from any folder. It uses this repo at `~/github/pop-os-system-build`. If you keep it somewhere else, set `POP_WORKSTATION_REPO` to its path.
+`update` is a shortcut your dotfiles define for `mise run update` in this repo, so it works from any folder once your dotfiles are applied. On a machine without them, run `mise run update` from `~/github/pop-os-system-build` instead (options go after `--`, for example `mise run update -- --only apt`). If you keep the repo somewhere else, set `POP_WORKSTATION_REPO` to its path.
 
 ### Save the dotfiles changes
 

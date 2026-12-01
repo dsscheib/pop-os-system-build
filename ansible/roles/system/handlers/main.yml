@@ -20,3 +20,16 @@
   changed_when: true
   become: true
   when: ansible_facts['service_mgr'] == 'systemd'
+
+# Reloading alone only affects devices added later; re-run the rules for the
+# NVMe drives (and their PCIe ports) now, as setup_secondary_btrfs_drive.sh does.
+- name: Apply udev rules to NVMe devices
+  ansible.builtin.command:
+    argv:
+      - udevadm
+      - trigger
+      - --subsystem-match=nvme
+      - --subsystem-match=pci
+  changed_when: true
+  become: true
+  when: ansible_facts['service_mgr'] == 'systemd'

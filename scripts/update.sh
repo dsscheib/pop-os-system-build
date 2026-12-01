@@ -209,12 +209,30 @@ save_mise_to_dotfiles() {
   capture_dotfiles "$@" || return 1
 }
 
+# Print the tool names under [tools] in a Mise config. Commented-out lines and
+# other tables don't count; keys may be bare, "double" or 'single' quoted.
+mise_config_tools() {
+  local line section=""
+  local re_table='^[[:space:]]*\[([^]]+)\][[:space:]]*$'
+  local re_double='^[[:space:]]*"([^"]+)"[[:space:]]*='
+  local re_single="^[[:space:]]*'([^']+)'[[:space:]]*="
+  local re_bare='^[[:space:]]*([A-Za-z0-9_.-]+)[[:space:]]*='
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ $re_table ]]; then section=${BASH_REMATCH[1]}; continue; fi
+    [[ $section == tools ]] || continue
+    if [[ $line =~ $re_double || $line =~ $re_single || $line =~ $re_bare ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+    fi
+  done < "$1"
+}
+
 step_ai() {
   local tool config="$HOME/.config/mise/config.toml" rc=0 ran=0
-  local -a tools=()
+  local -a tools=() configured=()
   if command -v mise >/dev/null && [[ -f $config ]]; then
+    mapfile -t configured < <(mise_config_tools "$config")
     for tool in "${AI_MISE_TOOLS[@]}"; do
-      [[ $(<"$config") == *"\"$tool\""* ]] && tools+=("$tool")
+      [[ " ${configured[*]} " == *" $tool "* ]] && tools+=("$tool")
     done
   fi
   if (( ${#tools[@]} > 0 )); then
@@ -237,7 +255,8 @@ step_ai() {
 bump_mise_tools() {
   local rc=0
   (cd "$HOME" && mise upgrade --bump) || return 1
-  save_mise_to_dotfiles || rc=$?
+  # This prints its own commit hint below (for dot_config/mise), so skip capture's.
+  save_mise_to_dotfiles --no-hint || rc=$?
   (( rc != 3 )) || return 0
   (( rc == 0 )) || return 1
   chezmoi git -- status --short || true

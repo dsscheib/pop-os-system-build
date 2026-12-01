@@ -160,8 +160,8 @@ class UpdateScriptTests(unittest.TestCase):
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'chezmoi re-add {config}/config.toml {config}/mise.lock', self.calls())
-        # New version folders and deleted old ones are both captured.
-        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py', self.calls())
+        # New version folders and deleted old ones are both captured (with one commit hint, below).
+        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py --no-hint', self.calls())
         output = result.stdout + result.stderr
         self.assertIn("chezmoi git -- commit -m 'Bump Mise tools' -- dot_config/mise", output)  # Hint commits lock folders...
         self.assertNotIn('add -A', output)  # ...but never stray unencrypted files elsewhere.
@@ -263,6 +263,22 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
         self.assertLess(calls.index('chezmoi update'), calls.index('mise upgrade --bump npm:@github/copilot'))
+
+    def test_ai_step_reads_only_real_tools_entries(self):
+        config = self.home / '.config/mise'
+        config.mkdir(parents=True)
+        (config / 'config.toml').write_text(
+            '[settings]\n"npm:@github/copilot" = "not a tool"\n'
+            '[tools]\n'
+            '# "npm:@openai/codex" = "0.172.0"\n'           # Commented out: not configured.
+            "'npm:@github/copilot' = '1.0.117'\n")         # Single-quoted keys are valid TOML.
+        (config / 'mise.lock').write_text('')
+        self.stub('mise')
+        self.stub('chezmoi')
+        self.stub('python3')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('mise upgrade --bump npm:@github/copilot', self.calls())
 
     def test_ai_step_skips_without_ai_tools(self):
         self.mise_config(['node'])

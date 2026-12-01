@@ -140,7 +140,9 @@
     group: root
     mode: "0644"
   become: true
-  notify: Reload udev rules
+  notify:
+    - Reload udev rules
+    - Apply udev rules to NVMe devices
   when: install_samsung_970_evo_nvme_rule | bool
 
 - name: Check whether UFW binary is installed

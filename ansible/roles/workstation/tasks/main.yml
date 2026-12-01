@@ -162,6 +162,9 @@
           - "{{ workstation_mise_which.stdout | trim }}"
           - ls
           - --missing
+        # From home, so only the global (dotfiles) config counts, not a mise.toml
+        # or .node-version in the folder apply was started from.
+        chdir: "{{ workstation_home }}"
       environment:
         PATH: "{{ workstation_path }}"
       register: workstation_mise_missing
@@ -177,6 +180,9 @@
           - "{{ workstation_mise_which.stdout | trim }}"
           - install
           - --yes
+        # From home, so only the global (dotfiles) config counts, not a mise.toml
+        # or .node-version in the folder apply was started from.
+        chdir: "{{ workstation_home }}"
       environment:
         PATH: "{{ workstation_path }}"
       changed_when: true

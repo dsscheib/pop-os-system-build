@@ -225,6 +225,23 @@ publish_install
         self.assertFalse((extracted / 'a/b/link').is_symlink())
         self.assertFalse((extracted / 'a/b/link').exists())
 
+    def test_tar_final_pass_removes_deferred_escaping_symlink(self):
+        tar_path = self.root / 'deferred-escape.tar'
+        with tarfile.open(tar_path, 'w') as archive:
+            for name, target in (('a/b/link', 'd/../../..'), ('a/b/d', '.')):
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                archive.addfile(info)
+        extracted = self.root / 'extracted-tar-deferred'
+        with tarfile.open(tar_path) as archive:
+            try:
+                assets.extract_tar(archive, extracted)
+            except (ValueError, tarfile.TarError):
+                pass  # Refused by the stream checks or the final sweep; either is fine.
+        link = extracted / 'a/b/link'
+        self.assertFalse(link.is_symlink() and not link.resolve().is_relative_to(extracted.resolve()))
+
     def test_tar_extracts_valid_internal_relative_symlink(self):
         tar_path = self.root / 'valid.tar'
         with tarfile.open(tar_path, 'w') as archive:
