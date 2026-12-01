@@ -31,6 +31,9 @@ INITRAMFS_TOOLS_CONF = '/etc/initramfs-tools/conf.d/resume'
 # beside the original would be read after it and undo RESUME=. Back those up here.
 BACKUP_DIR = '/var/backups/pop-hibernation'
 SOURCED_DIRS = ('/etc/initramfs-tools/conf.d/',)
+# Present from the moment the initramfs needs rebuilding until a rebuilt image is
+# verified, so a failed or interrupted rebuild is retried on the next run.
+REBUILD_PENDING = f'{BACKUP_DIR}/initramfs-rebuild-pending'
 DRACUT_MODULES = '/usr/lib/dracut/modules.d'
 # dracut leaves its resume module out of host-only images unless resume= was
 # already on the running kernel's command line; always include it.
@@ -275,6 +278,11 @@ class Hibernation:
                 else:
                     shutil.move(stale, target)
 
+    def mark_rebuild_pending(self):
+        pending = self.path(REBUILD_PENDING)
+        pending.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        pending.touch()
+
     def write(self, name, text, mode=0o644, backup=True):
         path = self.path(name)
         if path.is_symlink():
@@ -484,9 +492,11 @@ class Hibernation:
         if self.initramfs == 'dracut':
             resume_changed = self.write(DRACUT_CONF, DRACUT_CONF_TEXT)
         else:
-            stale = self.path(INITRAMFS_TOOLS_CONF + '.pre-hibernation').exists()
+            if self.path(INITRAMFS_TOOLS_CONF + '.pre-hibernation').exists():
+                # The current initramfs carries that stale override: rebuild until it's gone.
+                self.mark_rebuild_pending()
             self.move_sourced_backups()
-            resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n') or stale
+            resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n')
         # The lid uses suspend-then-hibernate: suspend first, hibernate after
         # HIBERNATE_DELAY. If hibernation fails, the machine stays suspended
         # instead of staying awake.
@@ -513,12 +523,16 @@ class Hibernation:
         # Retain unrelated options and replace old resume/noresume parameters.
         self.config.setdefault('user', {})['kernel_options'] = resume_options(self.config, self.uuid, offset)
         kernelstub_changed = self.write('/etc/kernelstub/configuration', json.dumps(self.config, indent=2) + '\n')
-        if resume_changed or kernelstub_changed or not self._boot_entry_valid(offset):
+        if resume_changed:
+            self.mark_rebuild_pending()
+        pending = self.path(REBUILD_PENDING)
+        if pending.exists() or kernelstub_changed or not self._boot_entry_valid(offset):
             boot_changed = True
             self.run('update-initramfs', '-u', '-k', 'all')
             # Refresh the ESP only after the new initramfs images have been built.
             self.run('kernelstub', '-e', '/boot/efi', '-l', '-f')
             self._verify_boot_entry(offset)
+            pending.unlink(missing_ok=True)
         else:
             boot_changed = False
         # Install lid policy only after validating the persistent resume setup.

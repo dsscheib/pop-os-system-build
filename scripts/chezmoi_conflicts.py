@@ -60,10 +60,26 @@ DIFF_HEADERS = ('diff --git', 'index ', '--- ', '+++ ', 'old mode', 'new mode', 
                 'deleted file mode', 'similarity', 'rename ')
 
 
-def captured(path):
-    """Whether chezmoi_capture.py copies ~/`path` into the dotfiles before apply."""
-    import chezmoi_capture
-    return any(chezmoi_capture.in_root(path, pattern) for _, pattern in chezmoi_capture.AREAS)
+_CAPTURE_PLAN = None
+
+
+def captured(path, plan=None):
+    """Whether chezmoi_capture.py would copy (or forget) ~/`path` before apply.
+
+    Asks the capture script for the paths it would actually handle, not just
+    whether `path` is in a capture area: a permissions-only change to a memory
+    folder, for example, is in the area but isn't captured, so apply still stops.
+    """
+    global _CAPTURE_PLAN
+    home = Path(os.environ['HOME'])
+    if plan is None:
+        if _CAPTURE_PLAN is None:
+            import chezmoi_capture
+            add, forget, _, _ = chezmoi_capture.plan(home)
+            _CAPTURE_PLAN = [Path(p) for p in add + forget]
+        plan = _CAPTURE_PLAN
+    target = home / path
+    return any(target == p or target.is_relative_to(p) for p in plan)
 
 
 def chezmoi_diff(path):
@@ -78,9 +94,14 @@ def describe(path, diff_text, source):
     """Lines describing one changed file: what changed, and the two ways out."""
     target = f'~/{path}'
     lines = [target]
-    if 'encrypted_' in source:
-        # Never print decrypted secrets.
+    # Contents are shown only for plain, world-readable dotfiles: anything else may hold
+    # a secret that no pattern can recognize, and this message lands in scrollback.
+    if not source:
+        lines.append(f"  (Couldn't tell how your dotfiles build it, so not shown here. See it with: chezmoi diff {target})")
+    elif 'encrypted_' in source:
         lines.append(f'  (Encrypted in your dotfiles, so not shown here. See it with: chezmoi diff {target})')
+    elif 'private_' in source:
+        lines.append(f'  (A private file, so not shown here. See it with: chezmoi diff {target})')
     elif source.endswith('.tmpl'):
         # Templates often pull secrets from a password manager or Chezmoi data.
         lines.append(f'  (Built from a template that may hold secrets, so not shown here. '

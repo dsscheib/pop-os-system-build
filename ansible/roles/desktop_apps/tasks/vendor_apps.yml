@@ -25,7 +25,7 @@
 
     - name: Download and extract pinned Arduino IDE archive
       when:
-        - not desktop_apps_arduino_stat.stat.exists
+        - not (desktop_apps_arduino_stat.stat.executable | default(false))
         - not ansible_check_mode
       block:
         - name: Create temporary workspace for Arduino IDE download
@@ -58,7 +58,7 @@
               {{ desktop_apps_arduino_tmpdir.path ~ '/extracted/arduino-ide_'
                  ~ pinned_downloads.arduino_ide.version ~ '_Linux_64bit/arduino-ide' }}
           register: desktop_apps_arduino_extracted_stat
-          failed_when: not desktop_apps_arduino_extracted_stat.stat.exists
+          failed_when: not (desktop_apps_arduino_extracted_stat.stat.executable | default(false))
 
         - name: Remove incomplete Arduino IDE directory if present
           ansible.builtin.file:
@@ -86,7 +86,7 @@
       changed_when: true
       when:
         - ansible_check_mode
-        - not desktop_apps_arduino_stat.stat.exists
+        - not (desktop_apps_arduino_stat.stat.executable | default(false))
 
     - name: Link active Arduino IDE directory
       ansible.builtin.file:
@@ -94,7 +94,7 @@
         dest: "{{ desktop_apps_arduino_link }}"
         state: link
         force: true
-      when: not ansible_check_mode or desktop_apps_arduino_stat.stat.exists
+      when: not ansible_check_mode or (desktop_apps_arduino_stat.stat.executable | default(false))
 
     - name: Install Arduino IDE wrapper script
       ansible.builtin.copy:
@@ -271,12 +271,12 @@
       check_mode: false
       changed_when: false
       failed_when: desktop_apps_synology_dpkg_older.rc not in [0, 1]
-      when: (desktop_apps_synology_dpkg.stdout | trim).startswith('install ok installed|')
+      when: (((desktop_apps_synology_dpkg.stdout | trim).split('|') | first) is search(' ok installed$'))
 
     - name: Decide whether Synology Drive needs installing
       ansible.builtin.set_fact:
         desktop_apps_synology_dpkg_install: >-
-          {{ not (desktop_apps_synology_dpkg.stdout | trim).startswith('install ok installed|')
+          {{ not (((desktop_apps_synology_dpkg.stdout | trim).split('|') | first) is search(' ok installed$'))
              or desktop_apps_synology_dpkg_older.rc == 0 }}
 
     - name: Report a newer Synology Drive kept in place
@@ -286,7 +286,7 @@
           {{ pinned_downloads.synology.deb_version }}, and installing the pin would be a downgrade.
       when:
         - not desktop_apps_synology_dpkg_install | bool
-        - (desktop_apps_synology_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.synology.deb_version)
+        - ((desktop_apps_synology_dpkg.stdout | trim).split('|') | last) != pinned_downloads.synology.deb_version
 
     - name: Download and install Synology Drive Debian package
       when:
@@ -364,7 +364,7 @@
 
     - name: Download and extract Hyper Backup Explorer archive
       when:
-        - not desktop_apps_hbe_stat.stat.exists
+        - not (desktop_apps_hbe_stat.stat.executable | default(false))
         - not ansible_check_mode
       block:
         - name: Create temporary workspace for Hyper Backup Explorer download
@@ -395,7 +395,7 @@
           ansible.builtin.stat:
             path: "{{ desktop_apps_hbe_tmpdir.path }}/extracted/HyperBackupExplorer"
           register: desktop_apps_hbe_extracted_stat
-          failed_when: not desktop_apps_hbe_extracted_stat.stat.exists
+          failed_when: not (desktop_apps_hbe_extracted_stat.stat.executable | default(false))
 
         - name: Remove incomplete Hyper Backup Explorer directory if present
           ansible.builtin.file:
@@ -423,7 +423,7 @@
       changed_when: true
       when:
         - ansible_check_mode
-        - not desktop_apps_hbe_stat.stat.exists
+        - not (desktop_apps_hbe_stat.stat.executable | default(false))
 
     - name: Link active Hyper Backup Explorer directory
       ansible.builtin.file:
@@ -431,7 +431,7 @@
         dest: "{{ desktop_apps_hbe_link }}"
         state: link
         force: true
-      when: not ansible_check_mode or desktop_apps_hbe_stat.stat.exists
+      when: not ansible_check_mode or (desktop_apps_hbe_stat.stat.executable | default(false))
 
     - name: Install Hyper Backup Explorer wrapper script
       ansible.builtin.copy:
@@ -509,12 +509,12 @@
       check_mode: false
       changed_when: false
       failed_when: desktop_apps_ail_dpkg_older.rc not in [0, 1]
-      when: (desktop_apps_ail_dpkg.stdout | trim).startswith('install ok installed|')
+      when: (((desktop_apps_ail_dpkg.stdout | trim).split('|') | first) is search(' ok installed$'))
 
     - name: Decide whether AppImageLauncher needs installing
       ansible.builtin.set_fact:
         desktop_apps_ail_dpkg_install: >-
-          {{ not (desktop_apps_ail_dpkg.stdout | trim).startswith('install ok installed|')
+          {{ not (((desktop_apps_ail_dpkg.stdout | trim).split('|') | first) is search(' ok installed$'))
              or desktop_apps_ail_dpkg_older.rc == 0 }}
 
     - name: Report a newer AppImageLauncher kept in place
@@ -524,7 +524,7 @@
           {{ pinned_downloads.appimagelauncher.deb_version }}, and installing the pin would be a downgrade.
       when:
         - not desktop_apps_ail_dpkg_install | bool
-        - (desktop_apps_ail_dpkg.stdout | trim) != ('install ok installed|' ~ pinned_downloads.appimagelauncher.deb_version)
+        - ((desktop_apps_ail_dpkg.stdout | trim).split('|') | last) != pinned_downloads.appimagelauncher.deb_version
 
     - name: Download and install AppImageLauncher Debian package
       when:

@@ -29,13 +29,23 @@ def read_ranges(path):
     return ranges
 
 
-def check(user, files):
-    problems = []
+def owners(user):
+    """Names an entry for `user` can use: the user name, or its numeric UID."""
+    import pwd
+    try:
+        return {user, str(pwd.getpwnam(user).pw_uid)}
+    except KeyError:
+        return {user}
+
+
+def check(user, files, names=None):
+    names = owners(user) if names is None else names
+    problems, overlapping = [], []
     highest = FIRST
     for path in files:
         ranges = read_ranges(path)
         highest = max([highest] + [start + count for _, start, count in ranges])
-        mine = [(start, count) for owner, start, count in ranges if owner == user]
+        mine = [(start, count) for owner, start, count in ranges if owner in names]
         if not mine:
             problems.append(f'{user} has no range in {path}')
             continue
@@ -43,11 +53,17 @@ def check(user, files):
             problems.append(f'{user} has fewer than {NEEDED} IDs in {path}')
         for start, count in mine:
             for owner, other_start, other_count in ranges:
-                if owner != user and start < other_start + other_count and other_start < start + count:
-                    problems.append(f'{user}\'s range {start}-{start + count - 1} in {path} overlaps {owner}\'s')
+                if owner not in names and start < other_start + other_count and other_start < start + count:
+                    problems.append(f"{user}'s range {start}-{start + count - 1} in {path} overlaps {owner}'s")
+                    overlapping.append((path, start, count))
     first = highest
     last = first + NEEDED - 1
-    command = f'sudo usermod --add-subuids {first}-{last} --add-subgids {first}-{last} {user}'
+    # An overlapping range has to go: adding a new one alone would leave it in place.
+    removals = []
+    for path, start, count in dict.fromkeys(overlapping):
+        flag = '--del-subuids' if path.endswith('subuid') else '--del-subgids'
+        removals.append(f'{flag} {start}-{start + count - 1}')
+    command = ' '.join(['sudo usermod', *removals, f'--add-subuids {first}-{last} --add-subgids {first}-{last}', user])
     return {'ok': not problems, 'problems': problems, 'command': command}
 
 

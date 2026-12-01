@@ -76,7 +76,7 @@
     - name: Install claude-code package
       ansible.builtin.apt:
         # A source written by an interrupted run never got its package list: refresh first.
-        update_cache: "{{ 'claude-code' not in (ansible_facts.packages | default({})) }}"
+        update_cache: "{{ 'claude-code' not in (workstation_installed_packages | default([])) }}"
         name: claude-code
         state: present
       become: true

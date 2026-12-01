@@ -2,6 +2,7 @@
 import importlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -17,6 +18,12 @@ Problem = doctor.Problem
 
 
 class DoctorTests(unittest.TestCase):
+    def setUp(self):
+        # Never ask the real capture script about the real home folder.
+        patcher = mock.patch.object(doctor.chezmoi_conflicts, '_CAPTURE_PLAN', [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_returning(self, code, out):
         return mock.patch.object(doctor, 'run', return_value=(code, out))
 
@@ -34,8 +41,11 @@ class DoctorTests(unittest.TestCase):
 
     def test_captured_files_are_a_tip_pointing_at_update_not_a_force(self):
         status = 'MM .claude/projects/-home-me-repo/memory/MEMORY.md\nMM .bashrc\n'
+        home = Path(os.environ['HOME'])
         with self.run_returning(0, status), \
                 mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
+                mock.patch.object(doctor.chezmoi_conflicts, '_CAPTURE_PLAN',
+                                  [home / '.claude/projects/-home-me-repo/memory/MEMORY.md']), \
                 mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
             problems = doctor.check_chezmoi_apply()
         fix, tip = problems
@@ -68,8 +78,10 @@ class DoctorTests(unittest.TestCase):
             (problem,) = doctor.check_firmware()
         self.assertIn('UEFI dbx', problem.summary)
         self.assertNotIn('SSD', problem.summary)
-        with self.run_returning(None, ''):
-            self.assertEqual(doctor.check_firmware(), [])  # fwupdmgr isn't installed.
+        with self.run_returning(None, ''), self.assertRaisesRegex(doctor.NotChecked, 'not installed'):
+            doctor.check_firmware()
+        with self.run_returning(0, 'not json'), self.assertRaises(doctor.NotChecked):
+            doctor.check_firmware()
 
     def test_dev_tools_report_uses_mise_json(self):
         with self.run_returning(0, json.dumps({'node': {}})):
@@ -107,6 +119,18 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('FIX Area: broken', out)
         self.assertIn('-> mend it', out)
+
+    def test_checks_that_cannot_run_are_never_reported_as_fine(self):
+        def cannot():
+            raise doctor.NotChecked('fwupdmgr gave no answer within 120 seconds')
+        code, out = self.run_main([('Firmware', 'No firmware updates', cannot)])
+        self.assertEqual(code, 0)
+        self.assertIn('--  Firmware: not checked (fwupdmgr gave no answer', out)
+        self.assertNotIn('No firmware updates', out)
+        self.assertNotIn('Everything is in order', out)
+        with mock.patch.object(doctor.subprocess, 'run', side_effect=doctor.subprocess.TimeoutExpired('x', 1)), \
+                self.assertRaises(doctor.NotChecked):
+            doctor.run('fwupdmgr')
 
     def test_a_crashing_check_does_not_hide_the_others(self):
         def crash():

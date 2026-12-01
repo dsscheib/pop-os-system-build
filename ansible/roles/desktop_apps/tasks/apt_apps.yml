@@ -70,7 +70,7 @@
     - name: Install VS Code package
       ansible.builtin.apt:
         # A source written by an interrupted run never got its package list: refresh first.
-        update_cache: "{{ 'code' not in (ansible_facts.packages | default({})) }}"
+        update_cache: "{{ 'code' not in (workstation_installed_packages | default([])) }}"
         name: code
         state: present
       become: true
@@ -189,7 +189,7 @@
     - name: Install KiCad package
       ansible.builtin.apt:
         # A source written by an interrupted run never got its package list: refresh first.
-        update_cache: "{{ 'kicad' not in (ansible_facts.packages | default({})) }}"
+        update_cache: "{{ 'kicad' not in (workstation_installed_packages | default([])) }}"
         name: kicad
         state: present
       become: true

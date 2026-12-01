@@ -105,9 +105,19 @@ index 1947862..e5fd5b8 100664
         self.assertNotIn('ghp_abcdef', message)
         self.assertEqual(message.count('+(line hidden: it looks like it holds a secret)'), 2)
         message = chezmoi_conflicts.explain(['.netrc'], diff=lambda p: '+machine x password hunter2\n',
-                                            lookup=lambda p: 'private_dot_netrc.tmpl')
+                                            lookup=lambda p: 'dot_netrc.tmpl')
         self.assertNotIn('hunter2', message)
         self.assertIn('Built from a template', message)
+
+    def test_explain_shows_contents_only_for_plain_dotfiles(self):
+        secret_diff = lambda p: '+opaque-credential-without-a-label\n'
+        for source, reason in (('private_dot_netrc', 'A private file'),
+                               ('', "Couldn't tell how your dotfiles build it")):
+            with self.subTest(source=source):
+                message = chezmoi_conflicts.explain(['.netrc'], diff=secret_diff, lookup=lambda p: source)
+                self.assertNotIn('opaque-credential', message)
+                self.assertIn(reason, message)
+                self.assertIn('chezmoi diff ~/.netrc', message)
 
     def test_explain_reports_permission_only_and_long_changes(self):
         mode_only = 'diff --git a/x b/x\nold mode 040755\nnew mode 040775\n'
@@ -124,10 +134,22 @@ index 1947862..e5fd5b8 100664
         status = ('MM .claude/projects/-home-me-repo/memory/MEMORY.md\n'
                   'MM .config/mise/locks/npm-tool/1.0.0/package.json\n'
                   'MM .bashrc\n')
+        home = Path('/home/me')
+        plan = [home / '.claude/projects/-home-me-repo/memory/MEMORY.md', home / '.config/mise/locks/npm-tool/1.0.0']
         with mock.patch('sys.stdin', io.StringIO(status)), redirect_stdout(io.StringIO()) as out, \
+                mock.patch.dict('os.environ', {'HOME': str(home)}), \
+                mock.patch.object(chezmoi_conflicts, '_CAPTURE_PLAN', plan), \
                 mock.patch.object(chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
             chezmoi_conflicts.main(['--skip-captured'])
         self.assertEqual(out.getvalue().splitlines(), ['.bashrc'])
+
+    def test_a_change_in_a_capture_area_that_capture_skips_is_still_reported(self):
+        # A permissions-only change to a memory folder: in the area, but not captured.
+        home = Path('/home/me')
+        with mock.patch.dict('os.environ', {'HOME': str(home)}):
+            self.assertFalse(chezmoi_conflicts.captured('.claude/projects/x/memory', plan=[]))
+            self.assertTrue(chezmoi_conflicts.captured('.claude/projects/x/memory/a.md',
+                                                       plan=[home / '.claude/projects/x/memory/a.md']))
 
     def test_explain_flag_prints_nothing_without_conflicts(self):
         with mock.patch('sys.stdin', io.StringIO(' M .bashrc\n')), redirect_stdout(io.StringIO()) as out:

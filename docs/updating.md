@@ -21,8 +21,8 @@ Everything else updates itself or is covered below under [When something goes wr
 5. Wait for it to finish. Each step starts with a `==>` line, and a `==> Summary` at the end shows which steps were ok, skipped or failed. A failed step doesn't stop the later ones.
 6. Near the end, the `dotfiles` step may ask up to three questions. Answering `y` to each is the normal choice:
    - `Pull them now with chezmoi update?`: another machine pushed dotfiles changes. Pulling gets them.
-   - `Commit and push them?`: lists the files `update` saved to your dotfiles (AI memory files, your AI tool bumps, Mise lock files). Saying yes sends them to GitHub for your other machines. See [Save the dotfiles changes](#save-the-dotfiles-changes).
-   - `Push them now?`: you have dotfiles commits that never reached GitHub.
+   - `Commit them?`: lists every file `update` saved to your dotfiles (AI memory files, your AI tool bumps, Mise lock files). Saying yes commits exactly those files. See [Save the dotfiles changes](#save-the-dotfiles-changes).
+   - `Push these commits?`: lists every dotfiles commit that isn't on GitHub yet, including older ones, and the branch they go to. Saying yes sends them to your other machines.
 7. Read the end of the output:
    - **Firmware updates listed?** Install them when you're ready to reboot: `fwupdmgr update`.
    - **Dev tools listed as outdated?** That's only a report. See [Monthly](#monthly-newer-dev-tools) when you want them.
@@ -58,7 +58,7 @@ update --help                     # list every option
 
 ### Save the dotfiles changes
 
-The `dotfiles` step lists the files `update` saved to your dotfiles and asks `Commit and push them?`. Answer `y`, and your other machines get them on their next `update` or `chezmoi update`.
+The `dotfiles` step lists the files `update` saved to your dotfiles and asks `Commit them?`, then lists every commit not on GitHub yet and asks `Push these commits?`. Answer `y` to both, and your other machines get them on their next `update` or `chezmoi update`.
 
 It only commits files `update` itself manages: AI memory files, Mise lock folders, and your Mise `config.toml` and `mise.lock`. Anything else you changed in your dotfiles is listed as "left for you", and never committed for you. Review those with `chezmoi git -- status`.
 
@@ -99,8 +99,8 @@ Your dev tools (uv, Node, Rust and the rest) are pinned in your dotfiles' Mise c
 4. Save it and send it to GitHub:
 
    ```bash
-   chezmoi git -- add dot_config/mise
-   chezmoi git -- commit -m "Bump Mise tools"
+   chezmoi git -- add --all -- dot_config/mise
+   chezmoi git -- commit -m "Bump Mise tools" -- dot_config/mise
    chezmoi git -- push
    ```
 

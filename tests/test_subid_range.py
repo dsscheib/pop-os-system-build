@@ -20,24 +20,33 @@ class SubidRangeTests(unittest.TestCase):
         return [str(uid), str(gid)]
 
     def test_own_full_range_is_fine(self):
-        self.assertTrue(subid.check('me', self.files('other:100000:65536\nme:165536:65536\n'))['ok'])
+        self.assertTrue(subid.check('me', names={'me', '1000'}, files=self.files('other:100000:65536\nme:165536:65536\n'))['ok'])
 
     def test_missing_range_suggests_one_after_every_existing_range(self):
-        result = subid.check('me', self.files('other:100000:65536\n', 'other:100000:65536\nthird:300000:65536\n'))
+        result = subid.check('me', names={'me', '1000'}, files=self.files('other:100000:65536\n', 'other:100000:65536\nthird:300000:65536\n'))
         self.assertFalse(result['ok'])
         self.assertIn('me has no range', result['problems'][0])
         # Free in both files: past third's range in subgid, not just other's in subuid.
         self.assertEqual(result['command'], 'sudo usermod --add-subuids 365536-431071 --add-subgids 365536-431071 me')
 
     def test_overlap_with_another_account_is_reported(self):
-        result = subid.check('me', self.files('other:100000:65536\nme:120000:65536\n'))
+        result = subid.check('me', names={'me', '1000'}, files=self.files('other:100000:65536\nme:120000:65536\n'))
         self.assertFalse(result['ok'])
         self.assertTrue(any("overlaps other's" in p for p in result['problems']))
 
     def test_too_small_a_range_is_reported(self):
-        result = subid.check('me', self.files('me:100000:1000\n'))
+        result = subid.check('me', names={'me', '1000'}, files=self.files('me:100000:1000\n'))
         self.assertIn('fewer than 65536', result['problems'][0])
 
+
+    def test_an_overlap_is_fixed_by_removing_the_bad_range_too(self):
+        result = subid.check('me', names={'me', '1000'},
+                             files=self.files('ubuntu:100000:65536\nme:100000:65536\n'))
+        self.assertEqual(result['command'], 'sudo usermod --del-subuids 100000-165535 --del-subgids 100000-165535 '
+                                            '--add-subuids 165536-231071 --add-subgids 165536-231071 me')
+
+    def test_entries_by_numeric_uid_count_as_the_users(self):
+        self.assertTrue(subid.check('me', names={'me', '1000'}, files=self.files('1000:165536:65536\n'))['ok'])
 
 if __name__ == '__main__':
     unittest.main()

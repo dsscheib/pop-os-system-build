@@ -50,6 +50,18 @@
     path: /etc/apt/sources.list.d/llvm.sources
   register: toolchains_llvm_repo_stat
 
+# The major is chosen from the APT cache, so refresh it first when the pinned
+# major isn't installed yet: a source written by an interrupted run never got its
+# package list, and a stale cache would pick an older distribution major.
+- name: Refresh the APT cache before choosing an LLVM major
+  ansible.builtin.apt:
+    update_cache: true
+  become: true
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - ((llvm_packages | first) ~ '-' ~ llvm_version) not in (workstation_installed_packages | default([]))
+
 - name: Determine newest complete LLVM major
   ansible.builtin.command:
     argv: "{{ ['python3', repo_root ~ '/scripts/toolchain_links.py', 'latest-major'] + llvm_packages }}"
@@ -61,7 +73,7 @@
 - name: Install versioned LLVM toolchain packages
   ansible.builtin.apt:
     # A source written by an interrupted run never got its package list: refresh first.
-    update_cache: "{{ ((llvm_packages | first) ~ '-' ~ (toolchains_llvm_major.stdout | trim)) not in (ansible_facts.packages | default({})) }}"
+    update_cache: "{{ ((llvm_packages | first) ~ '-' ~ (toolchains_llvm_major.stdout | trim)) not in (workstation_installed_packages | default([])) }}"
     name: "{{ llvm_packages | map('regex_replace', '$', '-' ~ (toolchains_llvm_major.stdout | trim)) | list }}"
     state: present
   become: true

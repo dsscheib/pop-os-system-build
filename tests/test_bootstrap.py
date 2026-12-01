@@ -379,6 +379,11 @@ install_uv
         # ansible.cfg caches facts on disk; env facts would store every exported variable there.
         play = yaml.safe_load((ANSIBLE_DIR / 'playbook.yml').read_text())[0]
         self.assertIn('!env', play['gather_subset'])
+        cfg = (ANSIBLE_DIR / 'ansible.cfg').read_text()
+        self.assertIn('fact_caching = memory', cfg)
+        self.assertNotIn('fact_caching_connection', cfg)
+        cleanup = next(t for t in play['pre_tasks'] if t['name'] == 'Remove the old on-disk Ansible fact cache')
+        self.assertEqual(cleanup['ansible.builtin.file']['state'], 'absent')
         for path in project_yaml_files():
             with self.subTest(path=path.relative_to(REPO)):
                 text = path.read_text()

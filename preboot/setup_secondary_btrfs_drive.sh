@@ -109,17 +109,25 @@ verify_disk_is_secondary() {
   local disk=$1 mp src
   [[ $(lsblk -dnro TYPE "$disk" 2>/dev/null || true) == "disk" ]] || die "Target must be a whole disk block device: $disk"
 
+  local -a sources
   for mp in / /boot /boot/efi /recovery /home /.snapshots /swap; do
     src=$(findmnt -n -o SOURCE --mountpoint "$mp" 2>/dev/null || true)
     [[ -n "$src" ]] || continue
     src=${src%%\[*}
     [[ $src == /dev/* ]] || continue
-    if [[ -z $(backing_disks "$src") ]]; then
-      die "Can't tell which disk backs $mp ($src), so refusing to risk formatting it."
+    sources=("$src")
+    # findmnt names one device of a multi-device Btrfs filesystem; check them all.
+    if [[ $(findmnt -n -o FSTYPE --mountpoint "$mp" 2>/dev/null || true) == btrfs ]]; then
+      mapfile -t -O 1 sources < <(btrfs filesystem show "$mp" 2>/dev/null | awk '$1 == "devid" { print $NF }')
     fi
-    if is_backed_by "$src" "$disk"; then
-      die "Refusing to operate on system disk $disk (backing $mp)."
-    fi
+    for src in "${sources[@]}"; do
+      if [[ -z $(backing_disks "$src") ]]; then
+        die "Can't tell which disk backs $mp ($src), so refusing to risk formatting it."
+      fi
+      if is_backed_by "$src" "$disk"; then
+        die "Refusing to operate on system disk $disk (backing $mp)."
+      fi
+    done
   done
 }
 
@@ -142,18 +150,20 @@ unmount_existing_target_mounts() {
   [[ -z "$mounted" ]] || die "Disk $disk has active mounts ($mounted); unmount them first."
 }
 
+# Prints only the new partition's path on stdout (the caller captures it); all
+# progress output goes to stderr.
 partition_and_format_disk() {
   local disk=$1 part
-  log_info "Partitioning $disk with GPT and formatting Btrfs label 'data'..."
-  parted -s -a optimal "$disk" mklabel gpt mkpart data btrfs 1MiB 100%
-  partprobe "$disk"
-  udevadm settle
+  log_info "Partitioning $disk with GPT and formatting Btrfs label 'data'..." >&2
+  parted -s -a optimal "$disk" mklabel gpt mkpart data btrfs 1MiB 100% >&2
+  partprobe "$disk" >&2
+  udevadm settle >&2
 
   part=$(lsblk -lnro PATH,TYPE "$disk" | awk '$2 == "part" {print $1; exit}')
   [[ -n "$part" && -b "$part" ]] || die "Failed to locate newly created partition on $disk."
-  mkfs.btrfs -f -L data "$part"
-  udevadm trigger --name-match="${part##*/}"
-  udevadm settle
+  mkfs.btrfs -f -L data "$part" >&2
+  udevadm trigger --name-match="${part##*/}" >&2
+  udevadm settle >&2
   printf '%s\n' "$part"
 }
 
@@ -274,6 +284,24 @@ configure_user_links() {
   fi
 }
 
+# findmnt --verify on the rendered fstab. Our own mount points may not exist yet
+# (.snapshots appears only once @data is mounted), so "target doesn't exist" is
+# allowed for those two; every other error, and any parse error, fails.
+verify_rendered_fstab() {
+  local report
+  report=$(findmnt --verify --tab-file "$1" 2>&1) && return 0
+  awk -v a="$MOUNT_DATA" -v b="$MOUNT_SNAPSHOTS" '
+    /parse error/ && $1 + 0 > 0 { bad = 1 }
+    /^[^ ]/ { target = $0; next }
+    /\[E\]/ {
+      if ((target == a || target == b) && /unreachable on boot required target/) { allowed++; next }
+      bad = 1
+    }
+    # findmnt failed: accept only if every error it gave was an allowed one.
+    END { exit (bad || !allowed) }
+  ' <<<"$report" || { printf '%s\n' "$report" >&2; return 1; }
+}
+
 update_fstab_and_mount() {
   local part=$1 target_user=$2 uuid rendered backup
   uuid=$(blkid -s UUID -o value "$part")
@@ -284,7 +312,7 @@ update_fstab_and_mount() {
 
   if ! cmp -s "$rendered" /etc/fstab; then
     # A broken fstab can stop the next boot: check it before it replaces the real one.
-    findmnt --verify --tab-file "$rendered" >/dev/null \
+    verify_rendered_fstab "$rendered" \
       || die "The new /etc/fstab failed 'findmnt --verify --tab-file $rendered'; /etc/fstab is unchanged."
     local replaced
     replaced=$(awk -v a="$MOUNT_DATA" -v b="$MOUNT_SNAPSHOTS" '!/^[[:space:]]*#/ && ($2 == a || $2 == b)' /etc/fstab)

@@ -65,7 +65,7 @@
 - name: Install Firefox Developer Edition
   ansible.builtin.apt:
     # A source written by an interrupted run never got its package list: refresh first.
-    update_cache: "{{ 'firefox-devedition' not in (ansible_facts.packages | default({})) }}"
+    update_cache: "{{ 'firefox-devedition' not in (workstation_installed_packages | default([])) }}"
     name: firefox-devedition
     state: present
   become: true

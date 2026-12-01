@@ -231,6 +231,28 @@ class HibernationTests(unittest.TestCase):
         # The initramfs still held the stale override, so it must be rebuilt.
         self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
 
+    def test_a_failed_initramfs_rebuild_is_retried_on_the_next_run(self):
+        conf = self.setup.path(hibernation.INITRAMFS_TOOLS_CONF)
+        conf.parent.mkdir(parents=True)
+        conf.write_text('RESUME=UUID=aaaa-bbbb\n')
+        conf.with_name('resume.pre-hibernation').write_text('RESUME=none\n')
+        original_run = self.setup.run
+
+        def failing_rebuild(*args):
+            if args[0] == 'update-initramfs':
+                raise subprocess.CalledProcessError(1, args)
+            return original_run(*args)
+
+        self.setup.run = failing_rebuild
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.setup.configure()
+        self.assertTrue(self.setup.path(hibernation.REBUILD_PENDING).exists())
+        self.setup.run = original_run
+        self.setup.calls.clear()
+        self.setup.configure()
+        self.assertIn('update-initramfs', [call[0] for call in self.setup.calls])
+        self.assertFalse(self.setup.path(hibernation.REBUILD_PENDING).exists())
+
     def test_replacing_an_older_sleep_hook_leaves_no_second_hook(self):
         # systemd-sleep runs every executable in the hook directory, so a backup
         # copy of the old hook would run as well.

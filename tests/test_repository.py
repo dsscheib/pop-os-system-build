@@ -731,13 +731,61 @@ verify_disk_is_secondary /dev/nvme1n1 && echo accepted
         result = self.bash(f'''
 WORK_DIR=$(mktemp -d)
 blkid() {{ printf 'new-uuid\\n'; }}
-findmnt() {{ [[ "$1" == --verify ]] && return 1; return 0; }}
+findmnt() {{ [[ "$1" == --verify ]] && {{ printf '/srv\\n   [E] wrong fs type\\n'; return 1; }}; return 0; }}
 install() {{ touch {installed}; }}
 update_fstab_and_mount /dev/nvme1n1p1 ""
 ''', script='preboot/setup_secondary_btrfs_drive.sh')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('/etc/fstab is unchanged', result.stderr)
         self.assertFalse(installed.exists())
+
+    def test_secondary_btrfs_fstab_check_allows_only_its_own_missing_mount_points(self):
+        allowed = ('0 parse errors, 1 error, 0 warnings\n/mnt/data/.snapshots\n'
+                   '   [E] unreachable on boot required target: No such file or directory\n')
+        other = ('0 parse errors, 1 error, 0 warnings\n/srv\n'
+                 '   [E] unreachable on boot required target: No such file or directory\n')
+        for report, ok in ((allowed, True), (other, False), ('', False),
+                           ('2 parse errors, 0 errors, 0 warnings\n', False)):
+            with self.subTest(report=report):
+                result = self.bash('findmnt() { printf "%s" "$REPORT"; return 1; }\n'
+                                   'verify_rendered_fstab /dev/null && echo accepted',
+                                   script='preboot/setup_secondary_btrfs_drive.sh', env={'REPORT': report})
+                self.assertEqual('accepted' in result.stdout, ok, result.stdout + result.stderr)
+
+    def test_secondary_btrfs_format_prints_only_the_partition(self):
+        # Every command is a stub; a real block device's path is only printed (the script checks -b).
+        device = next((str(p) for p in sorted(Path('/dev').iterdir())
+                       if p.name.startswith(('loop', 'sd', 'nvme', 'vd')) and stat.S_ISBLK(p.stat().st_mode)), None)
+        if device is None:
+            self.skipTest('no block device to name')
+        result = self.bash('''
+parted() { echo "parted noise"; }
+partprobe() { echo "partprobe noise"; }
+udevadm() { echo "udevadm noise"; }
+mkfs.btrfs() { echo "btrfs-progs noise"; }
+lsblk() { printf '%s part\\n' "$DEVICE"; }
+part=$(partition_and_format_disk /dev/fake 2>/dev/null)
+printf '[%s]' "$part"
+''', script='preboot/setup_secondary_btrfs_drive.sh', env={'DEVICE': device})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'[{device}]')
+
+    def test_secondary_btrfs_checks_every_device_of_a_multi_device_root(self):
+        result = self.bash('''
+lsblk() {
+  if [[ "$*" == *"-dnro TYPE"* ]]; then printf 'disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE /dev/nvme0n1p2"* ]]; then printf '/dev/nvme0n1p2 part\\n/dev/nvme0n1 disk\\n';
+  elif [[ "$*" == *"-snro PATH,TYPE /dev/nvme1n1p1"* ]]; then printf '/dev/nvme1n1p1 part\\n/dev/nvme1n1 disk\\n'; fi
+}
+findmnt() {
+  [[ "${@: -1}" == / ]] || return 1
+  if [[ "$*" == *FSTYPE* ]]; then echo btrfs; else echo /dev/nvme0n1p2; fi
+}
+btrfs() { printf '\\tdevid    1 size 1TiB used 1GiB path /dev/nvme0n1p2\\n\\tdevid    2 size 1TiB used 1GiB path /dev/nvme1n1p1\\n'; }
+verify_disk_is_secondary /dev/nvme1n1
+''', script='preboot/setup_secondary_btrfs_drive.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to operate on system disk /dev/nvme1n1 (backing /)', result.stderr)
 
     def test_secondary_btrfs_requires_format_flag_for_non_btrfs_partition(self):
         result = self.bash('''
@@ -1293,9 +1341,14 @@ main "$1"
                 self.assertIn('APT cache', found[key_name].get('notify', ''))
                 update = found[install_name]['ansible.builtin.apt']['update_cache']
                 self.assertIn(package, update)
-                self.assertIn('not in (ansible_facts.packages', update)
+                self.assertIn('not in (workstation_installed_packages', update)
         play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
-        self.assertIn('ansible.builtin.package_facts', [next(iter(set(t) - {'name', 'tags'})) for t in play['pre_tasks']])
+        names = [t['name'] for t in play['pre_tasks']]
+        # Legacy sources go before anything reads the APT cache; installed packages come from dpkg.
+        self.assertLess(names.index('Remove legacy vendor APT source files before anything reads the APT cache'),
+                        names.index('Read installed packages'))
+        dpkg = next(t for t in play['pre_tasks'] if t['name'] == 'Read installed packages')
+        self.assertEqual(dpkg['ansible.builtin.command']['argv'][0], 'dpkg-query')
 
     def test_user_directories_keep_their_existing_permissions(self):
         tasks = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/tasks/main.yml').read_text())
@@ -1373,6 +1426,15 @@ main "$1"
                                 capture_output=True, text=True, env=dict(os.environ, PATH='/usr/bin:/bin'))
         self.assertEqual(result.returncode, 1)
         self.assertIn('Refusing to run outside a disposable container', result.stderr)
+
+    def test_apt_upgrade_runs_after_every_role(self):
+        play = yaml.safe_load((REPO / 'ansible/playbook.yml').read_text())[0]
+        upgrade = play['post_tasks'][0]
+        self.assertEqual(upgrade['name'], 'Apply safe APT package upgrades')
+        self.assertEqual(upgrade['ansible.builtin.apt'], {'upgrade': 'safe'})
+        self.assertIn('system', upgrade['tags'])
+        system = (REPO / 'ansible/roles/system/tasks/main.yml').read_text()
+        self.assertNotIn('upgrade: safe', system)
 
 if __name__ == '__main__':
     unittest.main()

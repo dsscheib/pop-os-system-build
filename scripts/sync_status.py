@@ -104,10 +104,11 @@ def tilde(path):
 
 
 def bullets(paths, indent=6, limit=10):
-    """File paths one per line, for lists too long to read on one line."""
+    """File paths one per line, for lists too long to read on one line. limit=None shows all
+    of them: use that for anything someone is asked to approve."""
     pad = ' ' * indent
-    lines = [f'\n{pad}- {path}' for path in paths[:limit]]
-    if len(paths) > limit:
+    lines = [f'\n{pad}- {path}' for path in (paths if limit is None else paths[:limit])]
+    if limit is not None and len(paths) > limit:
         lines.append(f'\n{pad}  ...and {len(paths) - limit} more')
     return ''.join(lines)
 
@@ -254,7 +255,7 @@ def sync_dotfiles(ask):
     captured = [p for p in state.changed if any(Path(p).is_relative_to(area) for area in areas)]
     other = [p for p in state.changed if p not in captured]
     if captured:
-        print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2)}')
+        print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2, limit=None)}')
         if ask and confirm('Commit them?'):
             # Commit exactly the listed paths: anything else already staged stays staged, uncommitted.
             if not (run_step(source, 'add', '--all', '--', *captured)
@@ -263,17 +264,21 @@ def sync_dotfiles(ask):
             print('Committed.')
             state.ahead += 1
         else:
-            print(chezmoi_capture.commit_hint_for(areas))
-    if state.ahead:
-        # A push sends every unpushed commit, so show them all before asking.
-        outgoing = git(source, 'log', '--format=%h %s', '@{upstream}..HEAD').stdout.splitlines()
-        print(f'Dotfiles commits not on GitHub yet:{bullets(outgoing, indent=2)}')
+            print(chezmoi_capture.commit_hint_for(captured))
+    if state.ahead and not state.upstream:
+        print("Your dotfiles branch doesn't track a GitHub branch, so nothing was pushed. "
+              "Push it yourself with: chezmoi git -- push -u origin HEAD")
+    elif state.ahead:
+        # Push exactly what was shown: the same commits, to the same remote branch.
+        remote, branch = state.upstream.split('/', 1)
+        outgoing = git(source, 'log', '--format=%h %s', f'{state.upstream}..HEAD').stdout.splitlines()
+        print(f'Dotfiles commits not on GitHub ({state.upstream}) yet:{bullets(outgoing, indent=2, limit=None)}')
         if ask and confirm('Push these commits?'):
-            if not run_step(source, 'push', '--quiet'):
+            if not run_step(source, 'push', '--quiet', remote, f'HEAD:{branch}'):
                 return 1
             print('Pushed.')
         else:
-            print('Push them with: chezmoi git -- push')
+            print(f'Push them with: chezmoi git -- push {remote} HEAD:{branch}')
     if other:
         print(f'[WARN] Other uncommitted changes in your dotfiles, left for you:{bullets(other, indent=2)}\n'
               'Review them with: chezmoi git -- status')

@@ -76,7 +76,7 @@
 - name: Install Google Chrome stable
   ansible.builtin.apt:
     # A source written by an interrupted run never got its package list: refresh first.
-    update_cache: "{{ 'google-chrome-stable' not in (ansible_facts.packages | default({})) }}"
+    update_cache: "{{ 'google-chrome-stable' not in (workstation_installed_packages | default([])) }}"
     name: google-chrome-stable
     state: present
   become: true

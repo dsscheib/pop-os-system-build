@@ -69,7 +69,7 @@
 - name: Install Brave
   ansible.builtin.apt:
     # A source written by an interrupted run never got its package list: refresh first.
-    update_cache: "{{ 'brave-browser' not in (ansible_facts.packages | default({})) }}"
+    update_cache: "{{ 'brave-browser' not in (workstation_installed_packages | default([])) }}"
     name: brave-browser
     state: present
   become: true

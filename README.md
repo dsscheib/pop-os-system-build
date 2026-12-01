@@ -104,7 +104,7 @@ install -m 0600 /path/to/backup/key.txt ~/.config/chezmoi/key.txt
 ### 4. First apply
 
 ```bash
-mise run plan    # optional: preview what will change, without changing anything
+mise run plan    # optional: preview what will change (it changes nothing on the system; it does run git fetch)
 mise run apply
 ```
 
@@ -165,7 +165,7 @@ Use any of these names with `mise run role <name>`:
 
 | Role (extra tags) | What it sets up |
 | :--- | :--- |
-| `system` | APT upgrades, UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
+| `system` | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
 | `snapper` | Snapper root snapshots, `snapper-rollback`, snapshots around APT upgrades, optional hibernation |
 | `toolchains` (`gcc`, `llvm`, `arm`, `avr`, `riscv`) | Newest GCC/G++ and LLVM/Clang (from `apt.llvm.org`), linked into `~/.local/bin`, plus ARM, AVR and RISC-V cross-compilers |
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |
@@ -175,6 +175,8 @@ Use any of these names with `mise run role <name>`:
 | `workstation` (`chezmoi`, `mise`, `neovim`, `tmux`) | Applies dotfile changes, installs missing Mise tools, sets up the Neovim Python provider and config, and installs tmux plugins |
 | `completions` | Shell completions for `codex`, `herdr`, `rustup` and `cargo` |
 | `stm32` | ST-LINK udev rules and STMicroelectronics tools (opt-in; see below) |
+
+Vendor APT repositories (Mozilla, Google Chrome, Brave, VS Code, GitHub CLI, Claude Code) rank everything except their own packages below Pop!_OS and Ubuntu, so they can't replace a system package. That's a ranking, not a ban: a package only the vendor ships can still be installed as a dependency. apt.llvm.org and the KiCad PPA are trusted without that limit, because LLVM's libraries share names with Ubuntu's and the KiCad PPA is meant to replace Ubuntu's `kicad`.
 
 ## Optional extras
 

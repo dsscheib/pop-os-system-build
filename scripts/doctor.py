@@ -23,13 +23,19 @@ REBOOT_REQUIRED = Path('/var/run/reboot-required')
 TIMEOUT = 120
 
 
+class NotChecked(Exception):
+    """A check that couldn't run: reported as "not checked", never as fine."""
+
+
 def run(*args, cwd=None):
-    """Run a command; return (exit code, stdout), or (None, '') if it's missing or hangs."""
+    """Run a command; return (exit code, stdout), or (None, '') if it isn't installed."""
     try:
         result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, stdin=subprocess.DEVNULL,
                                 timeout=TIMEOUT, check=False)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except FileNotFoundError:
         return None, ''
+    except subprocess.TimeoutExpired:
+        raise NotChecked(f'{args[0]} gave no answer within {TIMEOUT} seconds') from None
     return result.returncode, result.stdout
 
 
@@ -93,11 +99,11 @@ def check_reboot(flag=REBOOT_REQUIRED):
 def check_firmware():
     code, out = run('fwupdmgr', 'get-updates', '--json', '--no-unreported-check', '--no-metadata-check')
     if code is None:
-        return []
+        raise NotChecked('fwupdmgr is not installed')
     try:
         devices = [d.get('Name', '?') for d in json.loads(out).get('Devices', []) if d.get('Releases')]
-    except ValueError:
-        return []
+    except (ValueError, AttributeError):
+        raise NotChecked("fwupdmgr's answer couldn't be read") from None
     if not devices:
         return []
     return [Problem(f'Firmware updates for {listing(devices)}',
@@ -107,13 +113,13 @@ def check_firmware():
 def check_mise_tools():
     code, out = run('mise', 'outdated', '--bump', '--json', cwd=os.environ.get('HOME'))
     if code is None:
-        return []
+        raise NotChecked('mise is not installed')
     if code != 0:
         return [Problem("Couldn't check your dev tools for newer versions", 'update --only mise', blocking=False)]
     try:
         tools = sorted(json.loads(out or '{}'))
     except ValueError:
-        return []
+        raise NotChecked("mise's answer couldn't be read") from None
     if not tools:
         return []
     return [Problem(f'{plural(len(tools), "dev tool")} {"has" if len(tools) == 1 else "have"} newer versions: '
@@ -156,10 +162,14 @@ def main(argv=None):
     if argv if argv is not None else sys.argv[1:]:
         raise SystemExit('Usage: mise run doctor   (it takes no options)')
     print('Checking this computer. This takes a few seconds. It only looks (and runs git fetch).\n')
-    needs_you = suggestions = 0
+    needs_you = suggestions = unchecked = 0
     for label, ok_text, check in CHECKS:
         try:
             problems = check()
+        except NotChecked as reason:
+            unchecked += 1
+            print(f'  --  {label}: not checked ({reason})')
+            continue
         except Exception as error:  # One broken check shouldn't hide the others.
             problems = [Problem(f'This check failed: {error}', 'report it', blocking=False)]
         if not problems:
@@ -176,8 +186,11 @@ def main(argv=None):
         print(f'{plural(needs_you, "thing")} to fix (FIX), {plural(suggestions, "suggestion")} (tip). '
               'Run the commands after the arrows.')
         return 1
+    not_checked = f' {plural(unchecked, "check")} couldn\'t run (--).' if unchecked else ''
     if suggestions:
-        print(f'Nothing to fix. {plural(suggestions, "suggestion")} (tip) above, when you have time.')
+        print(f'Nothing to fix. {plural(suggestions, "suggestion")} (tip) above, when you have time.{not_checked}')
+    elif unchecked:
+        print(f'Nothing to fix in what was checked.{not_checked}')
     else:
         print('Everything is in order.')
     return 0

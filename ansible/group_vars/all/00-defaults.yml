@@ -11,6 +11,21 @@ ubuntu_version: "{{ ansible_facts['distribution_version'] }}"
 
 # System role behavior
 system_apt_upgrade: true
+# Old APT source files the vendor roles replace with deb822 .sources files. A leftover
+# one can repeat a source with a different Signed-By, which makes every APT command
+# fail; the playbook removes them before anything reads the APT cache.
+legacy_apt_source_files:
+  - /etc/apt/sources.list.d/githubcli.list
+  - /etc/apt/sources.list.d/llvm.list
+  - /etc/apt/sources.list.d/mozilla.list
+  - /etc/apt/sources.list.d/google-chrome.list
+  - /etc/apt/sources.list.d/google-chrome.sources
+  - /etc/apt/sources.list.d/brave-browser-release.list
+  - /etc/apt/sources.list.d/brave-browser-release.sources
+  - /etc/apt/sources.list.d/vscode.list
+  - /etc/apt/sources.list.d/kicad.list
+  - /etc/apt/sources.list.d/claude-code.list
+
 # PATH for tasks that run your tools: ~/.local/bin and Mise shims first, then the
 # PATH Ansible was started with. Read with a lookup, not from gathered facts: the
 # env facts would put your whole environment (any exported token too) in the

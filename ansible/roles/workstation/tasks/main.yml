@@ -358,7 +358,11 @@
           changed_when: true
           when:
             - ansible_check_mode
-            - workstation_nvim_restore_needed | bool
+            # The same conditions apply uses below.
+            - >-
+              (workstation_nvim_sync_result.changed | default(false)) | bool
+              or not workstation_nvim_lazy_stat.stat.exists
+              or workstation_nvim_restore_needed | bool
 
         - name: Initialize or restore Neovim plugins when synced, unbootstrapped or not yet restored
           ansible.builtin.include_tasks: nvim_post_sync.yml

@@ -16,12 +16,6 @@
     cache_valid_time: 3600
   become: true
 
-- name: Apply safe APT package upgrades
-  ansible.builtin.apt:
-    upgrade: safe
-  become: true
-  when: system_apt_upgrade | bool
-
 - name: Download GitHub CLI APT signing key
   ansible.builtin.get_url:
     url: "{{ pinned_downloads.githubcli_key.url }}"
@@ -76,7 +70,7 @@
 - name: Install GitHub CLI package
   ansible.builtin.apt:
     # A source written by an interrupted run never got its package list: refresh first.
-    update_cache: "{{ 'gh' not in (ansible_facts.packages | default({})) }}"
+    update_cache: "{{ 'gh' not in (workstation_installed_packages | default([])) }}"
     name: gh
     state: present
   become: true

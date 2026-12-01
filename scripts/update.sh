@@ -213,7 +213,7 @@ save_mise_to_dotfiles() {
 # other tables don't count; keys may be bare, "double" or 'single' quoted.
 mise_config_tools() {
   local line section=""
-  local re_table='^[[:space:]]*\[([^]]+)\][[:space:]]*$'
+  local re_table='^[[:space:]]*\[([^]]+)\][[:space:]]*(#.*)?$'
   local re_double='^[[:space:]]*"([^"]+)"[[:space:]]*='
   local re_single="^[[:space:]]*'([^']+)'[[:space:]]*="
   local re_bare='^[[:space:]]*([A-Za-z0-9_.-]+)[[:space:]]*='
@@ -230,6 +230,9 @@ step_ai() {
   local tool config="$HOME/.config/mise/config.toml" rc=0 ran=0
   local -a tools=() configured=()
   if command -v mise >/dev/null && [[ -f $config ]]; then
+    # Pull first (so two machines don't both commit the same bump), then read the
+    # tool list: the pull can change it.
+    sync_dotfiles_before_bump || return 1
     mapfile -t configured < <(mise_config_tools "$config")
     for tool in "${AI_MISE_TOOLS[@]}"; do
       [[ " ${configured[*]} " == *" $tool "* ]] && tools+=("$tool")
@@ -237,8 +240,6 @@ step_ai() {
   fi
   if (( ${#tools[@]} > 0 )); then
     ran=1
-    # Pull first, so two machines don't both commit the same bump.
-    sync_dotfiles_before_bump || return 1
     (cd "$HOME" && mise upgrade --bump "${tools[@]}") || return 1
     # The dotfiles step offers to commit and push the result.
     save_mise_to_dotfiles --no-hint || rc=$?

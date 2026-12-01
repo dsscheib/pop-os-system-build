@@ -22,13 +22,13 @@ PLAYBOOK = '''- hosts: localhost
 
 @unittest.skipUnless(shutil.which('ansible-playbook') and shutil.which('dpkg'), 'needs ansible-playbook and dpkg')
 class VendorDebTests(unittest.TestCase):
-    def plan(self, installed):
+    def plan(self, installed, state='install ok installed'):
         temp = tempfile.TemporaryDirectory(prefix='pop-deb-test-')
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         bin_dir = root / 'bin'
         bin_dir.mkdir()
-        status = f'install ok installed|{installed}' if installed else ''
+        status = f'{state}|{installed}' if installed else ''
         (bin_dir / 'dpkg-query').write_text(f"#!/bin/sh\nprintf '%s' '{status}'\n[ -n '{status}' ]\n")
         (bin_dir / 'dpkg-query').chmod(0o755)
         playbook = root / 'playbook.yml'
@@ -48,6 +48,11 @@ class VendorDebTests(unittest.TestCase):
 
     def test_newer_package_is_kept_not_downgraded(self):
         out = self.plan(installed='4.1.0-18000')
+        self.assertIn('Keeping Synology Drive 4.1.0-18000', out)
+        self.assertNotIn('Would install', out)
+
+    def test_a_held_newer_package_counts_as_installed(self):
+        out = self.plan(installed='4.1.0-18000', state='hold ok installed')
         self.assertIn('Keeping Synology Drive 4.1.0-18000', out)
         self.assertNotIn('Would install', out)
 

@@ -1,7 +1,13 @@
 ---
 # Limit what a vendor APT repository can supply. Its own packages keep normal
-# priority; anything else it offers ranks below the distribution, so a vendor
-# repository can never replace a system package during an upgrade.
+# priority; anything else it offers ranks below the distribution (100), so a
+# vendor repository can never replace a distribution package during an upgrade.
+# This is a ranking, not a ban: a package only the vendor ships can still be
+# installed if something asks for it (as a dependency, for example).
+#
+# Trusted exceptions, left unpinned on purpose: apt.llvm.org (its runtime
+# libraries share names with Ubuntu's, so a lower rank could pull in a mismatched
+# library) and the KiCad PPA (it exists to replace Ubuntu's kicad).
 # Imported with `ansible.builtin.import_role` (static), like prune_versions.
 #
 # Variables:

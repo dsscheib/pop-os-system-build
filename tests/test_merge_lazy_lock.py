@@ -175,9 +175,21 @@ class MergeLazyLockTests(unittest.TestCase):
         self.assertFalse(mll.sync_repo(str(remote), str(dest), ref='v6', check_mode=True)['changed'])
 
         # Clearing the ref goes back to following main.
+        self.assertTrue(mll.sync_repo(str(remote), str(dest), check_mode=True)['changed'])
         back = mll.sync_repo(str(remote), str(dest))
         self.assertEqual(back['head'], _git(work, 'rev-parse', 'main').stdout.strip())
         self.assertEqual(_git(dest, 'symbolic-ref', '--short', 'HEAD').stdout.strip(), 'main')
+
+        # Pinning main's own commit by name still detaches, which is a change even at the same commit.
+        self.assertTrue(mll.sync_repo(str(remote), str(dest), ref='main', check_mode=True)['changed'])
+        pinned = mll.sync_repo(str(remote), str(dest), ref='main')
+        self.assertTrue(pinned['changed'])
+        self.assertEqual(pinned['head'], back['head'])
+
+        # A branch deleted upstream is an error, not a stale checkout.
+        _git(work, 'push', 'origin', '--delete', 'v6')
+        with self.assertRaises(RuntimeError):
+            mll.sync_repo(str(remote), str(dest), ref='v6')
 
     def test_check_mode_handles_commit_sha_annotated_tag_and_non_default_branch(self):
         remote = self.root / 'remote.git'

@@ -65,7 +65,8 @@ def _resolve_ref(dest, ref):
 
 def _sync_update(dest, ref):
     if ref:
-        _git(dest, 'fetch', '--tags', 'origin')
+        # --prune: a branch deleted upstream must not live on as a stale origin/<ref>.
+        _git(dest, 'fetch', '--prune', '--tags', 'origin')
         _git(dest, 'checkout', '--detach', _resolve_ref(dest, ref))
         return
     if _git(dest, 'symbolic-ref', '--quiet', 'HEAD', check=False).returncode != 0:
@@ -79,7 +80,16 @@ def _sync_update(dest, ref):
     _git(dest, 'pull', '--ff-only')
 
 
+def _attached(dest):
+    """Whether HEAD is on a branch (not detached)."""
+    return _git(dest, 'symbolic-ref', '--quiet', 'HEAD', check=False).returncode == 0
+
+
 def _resolve_check_mode_changed(dest, old_head, ref):
+    # A pinned ref detaches HEAD and no ref follows a branch: switching is a change
+    # even when the commit stays the same.
+    if bool(ref) == _attached(dest):
+        return True
     if ref:
         if re.fullmatch(r'[0-9a-fA-F]{7,40}', ref):
             return not old_head.lower().startswith(ref.lower())
@@ -139,6 +149,7 @@ def sync_repo(repo_url, dest_dir, *, ref='', check_mode=False):
         raise RuntimeError(f'Local uncommitted changes in {dest}; commit or stash them before updating.')
 
     old_head = _git(dest, 'rev-parse', 'HEAD').stdout.strip()
+    was_attached = _attached(dest)
     if check_mode:
         changed = _resolve_check_mode_changed(dest, old_head, ref)
         return {'changed': changed, 'merged': False, 'conflicts': 0, 'head': old_head}
@@ -175,7 +186,7 @@ def sync_repo(repo_url, dest_dir, *, ref='', check_mode=False):
         new_head = _git(dest, 'rev-parse', 'HEAD').stdout.strip()
 
     return {
-        'changed': old_head != new_head,
+        'changed': old_head != new_head or was_attached != _attached(dest),
         'merged': merged,
         'conflicts': conflicts,
         'head': new_head,

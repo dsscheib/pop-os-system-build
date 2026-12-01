@@ -269,7 +269,7 @@ class UpdateScriptTests(unittest.TestCase):
         config.mkdir(parents=True)
         (config / 'config.toml').write_text(
             '[settings]\n"npm:@github/copilot" = "not a tool"\n'
-            '[tools]\n'
+            '[tools] # pinned versions\n'                   # A comment after the header is valid TOML.
             '# "npm:@openai/codex" = "0.172.0"\n'           # Commented out: not configured.
             "'npm:@github/copilot' = '1.0.117'\n")         # Single-quoted keys are valid TOML.
         (config / 'mise.lock').write_text('')

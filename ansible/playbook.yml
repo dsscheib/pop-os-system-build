@@ -4,7 +4,7 @@
   connection: local
   become: false
   gather_facts: true
-  # Facts are cached on disk (ansible.cfg); never put the environment there.
+  # Facts stay in memory (ansible.cfg), and the environment isn't gathered at all.
   gather_subset:
     - all
     - "!env"
@@ -23,11 +23,42 @@
       tags:
         - always
 
+    # Earlier versions cached facts here, including the whole shell environment.
+    - name: Remove the old on-disk Ansible fact cache
+      ansible.builtin.file:
+        path: "{{ workstation_home }}/.cache/pop-workstation-ansible-facts"
+        state: absent
+      tags:
+        - always
+
+    - name: Remove legacy vendor APT source files before anything reads the APT cache
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ legacy_apt_source_files }}"
+      become: true
+      tags:
+        - always
+
     # Vendor installs refresh the APT cache first when their package is missing, so a
-    # repository added by an interrupted run still gets its package list.
-    - name: Read installed APT packages
-      ansible.builtin.package_facts:
-        manager: apt
+    # repository added by an interrupted run still gets its package list. Read from
+    # dpkg's status, not the APT cache, which a broken source would make unreadable.
+    - name: Read installed packages
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - "-f=${db:Status-Abbrev} ${Package}\n"
+      register: playbook_dpkg_packages
+      changed_when: false
+      check_mode: false
+      tags:
+        - always
+
+    - name: Record installed packages (installed or held)
+      ansible.builtin.set_fact:
+        workstation_installed_packages: >-
+          {{ playbook_dpkg_packages.stdout_lines | select('match', '^[ih]i ') | map('split') | map('last') | list }}
       tags:
         - always
 
@@ -81,6 +112,17 @@
         - stm32
 
   post_tasks:
+    # Last, not in the system role: by now the Snapper APT hook is installed (so the
+    # upgrade gets a before/after snapshot) and the vendor roles have repaired their
+    # sources (so a stale one can't stop it).
+    - name: Apply safe APT package upgrades
+      ansible.builtin.apt:
+        upgrade: safe
+      become: true
+      when: system_apt_upgrade | bool
+      tags:
+        - system
+
     - name: Generate dynamic shell completions for installed CLIs
       ansible.builtin.include_tasks: tasks/completions.yml
       tags:

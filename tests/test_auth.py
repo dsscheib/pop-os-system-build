@@ -239,6 +239,7 @@ class AuthScriptTests(unittest.TestCase):
             'c.read(os.environ[\'RCLONE_CONFIG\']); print(json.dumps({s: dict(c[s]) for s in c.sections()}))"\n'
             'elif [[ "$1 ${2:-}" == "config reconnect" ]]; then\n'
             '  [[ -z ${RECONNECT_FAIL:-} ]] || exit 1\n'
+            '  [[ -z ${RECONNECT_INTERRUPT:-} ]] || { kill -INT "$PPID"; sleep 1; exit 1; }\n'
             '  printf "token = {\\"access_token\\":\\"new\\"}\\n" >> "$RCLONE_CONFIG"\n'
             'fi\n'
         )
@@ -290,14 +291,14 @@ class AuthScriptTests(unittest.TestCase):
         self.assertEqual(cfg.get('gdrive', 'client_secret'), 'super%secret$value')
         self.assertIn('config reconnect gdrive:', self.rclone_log())
         self.assertNotIn('super%secret$value', self.rclone_log())
-        self.assertEqual(list(self.root.glob('rclone.conf.pre-auth.*')), [])
+        self.assertEqual(list(self.root.glob('.rclone.conf.sign-in.*')), [])
 
     def test_gdrive_sign_in_cancelled_last_time_is_retried(self):
         # The right client but no token: the browser tab was closed last time.
         (self.root / 'rclone.conf').write_text('[gdrive]\ntype = drive\nclient_id = cid-123\n')
         rc, output = self.run_remote_setup()
         self.assertEqual(rc, 0, output)
-        self.assertIn("didn't finish; signing in again", output)
+        self.assertIn("didn't finish, or the client changed; signing in again", output)
         self.assertIn('config reconnect gdrive:', self.rclone_log())
 
     def test_gdrive_without_a_token_is_not_treated_as_signed_in_without_a_terminal(self):
@@ -306,15 +307,30 @@ class AuthScriptTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('needs signing in', output)
 
-    def test_gdrive_failed_sign_in_restores_the_previous_config(self):
+    def test_gdrive_failed_sign_in_changes_nothing(self):
         before = '[gdrive]\ntype = drive\nclient_id = old-cid\ntoken = {"access_token":"old"}\n'
         (self.root / 'rclone.conf').write_text(before)
         (self.root / 'rclone.conf').chmod(0o600)
         rc, output = self.run_remote_setup(RECONNECT_FAIL='1')
         self.assertEqual(rc, 1)
-        self.assertIn('previous rclone settings were put back', output)
+        self.assertIn("your rclone settings weren't changed", output)
         self.assertEqual((self.root / 'rclone.conf').read_text(), before)
-        self.assertEqual(list(self.root.glob('rclone.conf.pre-auth.*')), [])
+        self.assertEqual(list(self.root.glob('.rclone.conf.sign-in.*')), [])  # No copy of the credentials left.
+
+    def test_gdrive_ctrl_c_during_sign_in_changes_nothing_and_leaves_no_copy(self):
+        before = '[gdrive]\ntype = drive\nclient_id = old-cid\ntoken = {"access_token":"old"}\n'
+        (self.root / 'rclone.conf').write_text(before)
+        rc, output = self.run_remote_setup(RECONNECT_INTERRUPT='1')
+        self.assertNotEqual(rc, 0, output)
+        self.assertEqual((self.root / 'rclone.conf').read_text(), before)
+        self.assertEqual(list(self.root.glob('.rclone.conf.sign-in.*')), [])
+
+    def test_gdrive_rotated_client_secret_needs_signing_in_again(self):
+        (self.root / 'rclone.conf').write_text('[gdrive]\ntype = drive\nclient_id = cid-123\n'
+                                               'client_secret = old-secret\ntoken = {"a":"b"}\n')
+        rc, output = self.run_remote_setup()
+        self.assertEqual(rc, 0, output)
+        self.assertIn('config reconnect gdrive:', self.rclone_log())
 
     def gdrive_env(self, unit_line='rclone-gdrive-bisync.timer disabled', data=None, marker=True, **extra):
         # Stand-ins for rclone, chezmoi and systemctl; jq is the real one. Returns an env for auth_gdrive.
@@ -325,7 +341,7 @@ class AuthScriptTests(unittest.TestCase):
             'printf "%s\\n" "$*" >> "$RCLONE_LOG"\n'
             'case $1 in\n'
             '  listremotes) printf "gdrive:\\n" ;;\n'
-            '  config) printf \'{"gdrive":{"client_id":"cid.apps.googleusercontent.com","token":"{}"}}\' ;;\n'
+            '  config) printf \'{"gdrive":{"client_id":"cid.apps.googleusercontent.com","client_secret":"sec","token":"{}"}}\' ;;\n'
             'esac\n'
         )
         (bin_dir / 'rclone').chmod(0o755)
@@ -339,6 +355,7 @@ class AuthScriptTests(unittest.TestCase):
             '  if [[ -n ${UNIT_LINE:-} ]]; then printf "%s\\n" "$UNIT_LINE"; fi\n'
             '  exit 0\n'
             'fi\n'
+            '[[ $2 == is-active ]] && { [[ -n ${STILL_ACTIVE:-} ]]; exit; }\n'
             'exit "${ENABLE_RC:-0}"\n'
         )
         (bin_dir / 'systemctl').chmod(0o755)
@@ -380,11 +397,30 @@ class AuthScriptTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn('Run \'mise run auth -- --step gdrive\' in a terminal to review and confirm', res.stderr)
         self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
-        # A running sync is stopped before anything else touches the baseline.
-        self.assertIn('--user stop rclone-gdrive-bisync.service', (self.root / 'systemctl.log').read_text())
+        # Refusing changes nothing: the sync timer and service are left alone.
+        self.assertNotIn('stop', (self.root / 'systemctl.log').read_text())
+        self.assertNotIn('disable', (self.root / 'systemctl.log').read_text())
         res = self.bash('auth_gdrive', env=dict(env, GDRIVE_RESYNC_CONFIRMED='1'), stdin=subprocess.DEVNULL)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('--resync', (self.root / 'rclone.log').read_text())
+        # Once confirmed, a running sync is stopped before the resync.
+        self.assertIn('--user stop rclone-gdrive-bisync.service', (self.root / 'systemctl.log').read_text())
+
+    def test_auth_gdrive_never_resyncs_while_a_sync_still_runs(self):
+        env = self.gdrive_env(marker=False, GDRIVE_RESYNC_CONFIRMED='1', STILL_ACTIVE='1')
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("Couldn't stop the Google Drive sync", res.stderr)
+        self.assertNotIn('--resync', (self.root / 'rclone.log').read_text())
+
+    def test_auth_gdrive_refuses_a_different_rclone_config_than_the_timer_uses(self):
+        other = self.root / 'other-rclone.conf'
+        other.write_text('')
+        env = self.gdrive_env(marker=False, RCLONE_CONFIG=str(other), GDRIVE_RESYNC_CONFIRMED='1')
+        res = self.bash('auth_gdrive', env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn(f'rclone config is {other}', res.stderr)
+        self.assertNotIn('reconnect', (self.root / 'rclone.log').read_text() if (self.root / 'rclone.log').exists() else '')
 
     def test_auth_gdrive_refuses_settings_the_timer_would_not_use(self):
         env = self.gdrive_env(marker=False, GDRIVE_LOCAL_DIR=str(self.root / 'Elsewhere'),

@@ -144,7 +144,8 @@ class SyncStatusTests(unittest.TestCase):
         (mine / 'dot_claude/note.md').write_text('remember')
         code, _, out = self.run_sync(mine, ['n'])
         self.assertEqual(code, 0)
-        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude", out)
+        # The hint names the exact files, not the whole folder.
+        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude/note.md", out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
 
     def test_sync_pulls_first_when_behind(self):
@@ -168,6 +169,26 @@ class SyncStatusTests(unittest.TestCase):
         self.assertIn('Capture agent memories', out)
         self.assertIn('Push them with: chezmoi git -- push', out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '2\n')
+
+    def test_approval_lists_are_never_cut_short(self):
+        mine, _ = self.clones()
+        (mine / 'dot_claude').mkdir()
+        for n in range(15):
+            (mine / f'dot_claude/note{n:02}.md').write_text('x')
+        code, _, out = self.run_sync(mine, ['n'])
+        self.assertEqual(code, 0)
+        self.assertEqual(sum(f'dot_claude/note{n:02}.md' in out.split('Commit when ready')[0] for n in range(15)), 15)
+        self.assertNotIn('more', out.split('Commit when ready')[0])
+
+    def test_no_upstream_means_no_push_offer(self):
+        mine, _ = self.clones()
+        self.git(mine, 'switch', '-q', '-c', 'local-only')
+        (mine / 'dot_claude').mkdir()
+        (mine / 'dot_claude/note.md').write_text('x')
+        code, _, out = self.run_sync(mine, ['y'])  # Only "Commit them?" is asked.
+        self.assertEqual(code, 0)
+        self.assertIn("doesn't track a GitHub branch", out)
+        self.assertNotIn('Push these commits?', out)
 
     def test_sync_offers_to_push_unpushed_commits(self):
         mine, _ = self.clones()
