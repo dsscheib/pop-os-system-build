@@ -21,7 +21,7 @@ jobs:
       # `mise run pins` keeps these package==version strings in step with bootstrap.sh.
       - name: Install pinned Ansible and ansible-lint
         env:
-          CORE_PIN: ansible-core==2.22.0
+          CORE_PIN: ansible-core==2.22.1
           LINT_PIN: ansible-lint==26.11.1
         run: |
           set -euo pipefail

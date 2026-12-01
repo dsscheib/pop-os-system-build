@@ -4,15 +4,15 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-MISE_VERSION="v2026.11.16"
-MISE_URL="https://github.com/jdx/mise/releases/download/v2026.11.16/mise-v2026.11.16-linux-x64"
-MISE_SHA256="06f901c1f85ba68e2d91f395e0484007caa03cc9306995a5bf6e207efea8242c"
+MISE_VERSION="v2026.12.0"
+MISE_URL="https://github.com/jdx/mise/releases/download/v2026.12.0/mise-v2026.12.0-linux-x64"
+MISE_SHA256="b917962e5d89fb23b9b7ae313bcae836b8270f52a8627b2c62451bb36db0615c"
 
-UV_VERSION="0.13.10"
-UV_URL="https://github.com/astral-sh/uv/releases/download/0.13.10/uv-x86_64-unknown-linux-gnu.tar.gz"
-UV_SHA256="bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
+UV_VERSION="0.13.12"
+UV_URL="https://github.com/astral-sh/uv/releases/download/0.13.12/uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_SHA256="0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee"
 
-ANSIBLE_CORE_VERSION="2.22.0"
+ANSIBLE_CORE_VERSION="2.22.1"
 ANSIBLE_LINT_VERSION="26.11.1"
 
 log_info() { printf '[INFO] %s\n' "$*"; }
