@@ -2,9 +2,9 @@
   "version": "4.0",
   "installed_from": {
     "repository": "https://github.com/dsscheib/agent-guidance.git",
-    "commit": "c306e651c785493aecda04e660f86234493a2556",
+    "commit": "176227ce7a266f7d94505653e9beeafb20bd6266",
     "dirty": false,
-    "date": "2026-11-24"
+    "date": "2026-12-02"
   },
   "installed": {
     "tier": "prototype",
@@ -37,7 +37,7 @@
     {
       "path": "AGENTS.md",
       "kind": "entry",
-      "sha256": "46dacf2819c3d6054bf2a5e8be871bdc9d82c8ffadf0334acf87ce92d7f8a409"
+      "sha256": "c1a9ce70bac739d430a2755ee3a4419cb0484d3756ad37eaec0919e2658fbb1b"
     },
     {
       "path": "CLAUDE.md",
@@ -62,7 +62,7 @@
     {
       "path": "scripts/verify.py",
       "kind": "tooling",
-      "sha256": "090abe6e2469d9ff2def646ecbb1683a474dcef06566dad5ead4157c00f48e2e"
+      "sha256": "b6712067948c5023d085d97c786837d73d49d5214b10a1067177957af465239d"
     },
     {
       "path": "scripts/hooks/pre-commit",
