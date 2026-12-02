@@ -149,6 +149,31 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(self.git(mine, 'show', '--name-only', '--format=', 'HEAD').split(),
                          ['dot_claude/private_projects/-home-me-repo/memory/note[1].md'])
 
+    def test_a_retry_commits_deletions_a_failed_commit_left_staged(self):
+        # A failed commit (say, a pre-commit hook) leaves `git add` already run: deletions
+        # are staged, and a second `git add -- <deleted path>` matches nothing and fails.
+        mine, _ = self.clones()
+        locks = 'dot_config/mise/locks/npm-tool'
+        mem = mine / 'dot_claude/private_projects/-home-me-repo/memory'
+        self.commit(mine, f'{locks}/1.0.0/private_package.json', '{"name": "tool"}\n')
+        self.commit(mine, 'dot_claude/private_projects/-home-me-repo/memory/old.md')
+        # What the failed run staged: a deletion, and a moved lockfile git shows as a rename.
+        self.git(mine, 'rm', '-q', 'dot_claude/private_projects/-home-me-repo/memory/old.md')
+        self.git(mine, 'mv', f'{locks}/1.0.0', f'{locks}/1.0.1')
+        self.assertIn(f'R  {locks}/1.0.0/private_package.json -> {locks}/1.0.1/private_package.json',
+                      self.git(mine, 'status', '--porcelain'))
+        mem.mkdir(parents=True, exist_ok=True)  # git rm removed the emptied folder.
+        (mem / 'note.md').write_text('remember')
+        code, _, out = self.run_sync(mine, ['y', 'n'])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Committed.', out)
+        self.assertEqual(sorted(self.git(mine, 'show', '--name-status', '--no-renames', '--format=', 'HEAD').splitlines()),
+                         ['A\tdot_claude/private_projects/-home-me-repo/memory/note.md',
+                          'A\tdot_config/mise/locks/npm-tool/1.0.1/private_package.json',
+                          'D\tdot_claude/private_projects/-home-me-repo/memory/old.md',
+                          'D\tdot_config/mise/locks/npm-tool/1.0.0/private_package.json'])
+        self.assertEqual(self.git(mine, 'status', '--porcelain'), '')
+
     def test_file_lists_are_one_per_line(self):
         paths = [f'dir/file{n}' for n in range(12)]
         self.assertEqual(sync_status.bullets(paths[:2], indent=2), '\n  - dir/file0\n  - dir/file1')

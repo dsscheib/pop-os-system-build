@@ -53,18 +53,7 @@ def git(path, *args, timeout=None):
 
 def changed_paths(path):
     """Paths with uncommitted changes, one per file (untracked folders listed file by file)."""
-    out = git(path, 'status', '--porcelain', '-z', '--untracked-files=all').stdout
-    entries = out.split('\0')
-    paths, index = [], 0
-    while index < len(entries):
-        entry = entries[index]
-        index += 1
-        if len(entry) < 4:
-            continue
-        paths.append(entry[3:])
-        if entry[0] in 'RC':
-            index += 1  # A rename or copy is followed by its old path.
-    return paths
+    return chezmoi_capture.status_paths(git(path, 'status', '--porcelain', '-z', '--untracked-files=all').stdout)
 
 
 def git_state(path, fetch=True):
@@ -245,9 +234,15 @@ def sync_dotfiles(ask):
         print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2, limit=None)}')
         if ask and confirm('Commit them?'):
             # Commit exactly the listed paths: anything else already staged stays staged, uncommitted.
-            pathspecs = chezmoi_capture.literal_pathspecs(captured)
-            if not (run_step(source, 'add', '--all', '--', *pathspecs)
-                    and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE, '--', *pathspecs)):
+            # `git add` refuses a deletion that is already staged (as after a failed commit),
+            # so stage files on disk with add and missing ones with rm --cached.
+            present = [p for p in captured if (source / p).exists() or (source / p).is_symlink()]
+            missing = [p for p in captured if p not in present]
+            literal = chezmoi_capture.literal_pathspecs
+            if not ((not present or run_step(source, 'add', '--all', '--', *literal(present)))
+                    and (not missing or run_step(source, 'rm', '--cached', '--quiet', '--ignore-unmatch',
+                                                 '--', *literal(missing)))
+                    and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE, '--', *literal(captured))):
                 return 1
             print('Committed.')
             state.ahead += 1

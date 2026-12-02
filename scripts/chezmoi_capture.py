@@ -146,19 +146,27 @@ def is_committable(source_path):
     return target in MISE_TARGETS or any(in_root(target, pattern) for _, pattern in AREAS)
 
 
-def changed_source_paths(source):
-    """Paths with uncommitted changes in the Chezmoi source, one per file."""
-    out = subprocess.run(['git', '-C', str(source), 'status', '--porcelain', '-z', '--untracked-files=all'],
-                         text=True, capture_output=True, check=True).stdout
-    entries, paths, index = out.split('\0'), [], 0
+def status_paths(porcelain_z):
+    """Paths in `git status --porcelain -z` output, one per file, both sides of a rename."""
+    entries, paths, index = porcelain_z.split('\0'), [], 0
     while index < len(entries):
         entry = entries[index]
         index += 1
         if len(entry) >= 4:
             paths.append(entry[3:])
             if entry[0] in 'RC':
-                index += 1  # A rename or copy is followed by its old path.
+                # A staged rename or copy is followed by its old path; a rename's is a deletion.
+                if entry[0] == 'R' and index < len(entries):
+                    paths.append(entries[index])
+                index += 1
     return paths
+
+
+def changed_source_paths(source):
+    """Paths with uncommitted changes in the Chezmoi source, one per file."""
+    return status_paths(subprocess.run(
+        ['git', '-C', str(source), 'status', '--porcelain', '-z', '--untracked-files=all'],
+        text=True, capture_output=True, check=True).stdout)
 
 
 def source_areas(home, anchors=None):
