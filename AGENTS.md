@@ -37,15 +37,9 @@ Start every task by reading [PROJECT_PROFILE.md](PROJECT_PROFILE.md). If placeho
 <!-- generated: procedures; rows in PACKAGE_MANIFEST.json -->
 <!-- end generated: procedures -->
 
-## Model escalation: Software roles
-
-Specialists start at their configured or inherited model and effort; never escalate up front. Escalate a role listed below only when its specialist reports that the task needs escalation, or its result still fails review after one round of specific feedback. Escalate one step at a time: re-delegate at step 1 (mid-tier where the tool has one), and use step 2 only if step 1 also reports that it needs escalation or fails review. If the last step still falls short, or the role has no row, report it to the user. The "Escalate when" column describes the work that usually justifies escalation; it is not by itself a reason to escalate.
-
-Before escalating, read the settings and mechanics for the tool you are running in: `docs/agent-team/escalation-<tool>.md`, where `<tool>` is `claude`, `codex`, `copilot` or `antigravity`. If your tool has no such file, report the need to the user instead. When escalation is warranted, re-delegate at the next step rather than accepting a reduced-confidence result.
-
-| Role | Escalate when |
-|---|---|
-| `frontend` | Complex state management, asynchronous behavior or application logic |
-| `integration-tester` | Test design involving concurrency, recovery, authorization or migrations |
-| `security` | Complex security architecture or threat models spanning several services |
-| `auditor-advisor` | Comprehensive audits, as opposed to incremental reviews and routine consultations |
+<!-- agent-team:begin delegation -->
+## Agent delegation
+- Work directly on narrow tasks. Delegate for independent evidence, noisy investigation, or disjoint ownership. Give each worker explicit paths and a bounded deliverable. The parent reviews and integrates the results.
+- Use domain skills for reusable procedures. Start specialists at their configured defaults.
+- Escalate after a specialist asks for help or still falls short after specific feedback. Read only your client's notes in `docs/agent-team/escalation-<tool>.md`. Use one available override at a time with the listed model and explicit effort where supported. Stop when no higher step is listed, and ask the user when a client or model switch is needed.
+<!-- agent-team:end delegation -->
