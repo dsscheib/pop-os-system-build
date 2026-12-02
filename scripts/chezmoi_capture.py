@@ -173,13 +173,21 @@ def source_areas(home, anchors=None):
             for anchor in anchors]
 
 
+def literal_pathspecs(paths):
+    """Pathspecs that match these exact names, never as patterns.
+
+    Per-path :(literal) rather than git --literal-pathspecs, which git exports to hooks as
+    GIT_LITERAL_PATHSPECS=1, breaking every pathspec-taking git command the hook runs.
+    """
+    return [f':(literal){p}' for p in paths]
+
+
 def commit_hint_for(paths):
     """A command that commits exactly these source paths, never anything else in the source."""
-    quoted = ' '.join(shlex.quote(p) for p in paths)
-    # --literal-pathspecs: names are files, never patterns. `commit -- <paths>` commits only
-    # those paths, even if something else is staged.
-    return (f"Commit when ready: chezmoi git -- --literal-pathspecs add --all -- {quoted} && "
-            f"chezmoi git -- --literal-pathspecs commit -m 'Capture agent memories and Mise lockfiles' -- {quoted} && "
+    quoted = ' '.join(shlex.quote(p) for p in literal_pathspecs(paths))
+    # `commit -- <paths>` commits only those paths, even if something else is staged.
+    return (f"Commit when ready: chezmoi git -- add --all -- {quoted} && "
+            f"chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' -- {quoted} && "
             "chezmoi git -- push (it sends every unpushed commit; check them with: chezmoi git -- log @{u}..)")
 
 

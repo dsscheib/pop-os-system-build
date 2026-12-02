@@ -133,6 +133,22 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(self.git(mine, 'status', '--porcelain', '--untracked-files=all').split('\n')[:2],
                          ['A  stray-secret.env', '?? dot_config/mise/private_secrets.toml'])
 
+    def test_commit_hooks_run_without_literal_pathspecs(self):
+        # git --literal-pathspecs is exported to hooks as GIT_LITERAL_PATHSPECS=1, which makes
+        # the dotfiles pre-commit tests' `git check-ignore` fail; per-path :(literal) does not.
+        mine, _ = self.clones()
+        hook = mine / '.git/hooks/pre-commit'
+        hook.write_text('#!/bin/sh\n[ -z "$GIT_LITERAL_PATHSPECS" ] || { echo leaked >&2; exit 1; }\n')
+        hook.chmod(0o755)
+        mem = mine / 'dot_claude/private_projects/-home-me-repo/memory'
+        mem.mkdir(parents=True)
+        (mem / 'note[1].md').write_text('remember')  # Pattern characters in a name.
+        code, _, out = self.run_sync(mine, ['y', 'n'])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Committed.', out)
+        self.assertEqual(self.git(mine, 'show', '--name-only', '--format=', 'HEAD').split(),
+                         ['dot_claude/private_projects/-home-me-repo/memory/note[1].md'])
+
     def test_file_lists_are_one_per_line(self):
         paths = [f'dir/file{n}' for n in range(12)]
         self.assertEqual(sync_status.bullets(paths[:2], indent=2), '\n  - dir/file0\n  - dir/file1')
@@ -177,7 +193,7 @@ class SyncStatusTests(unittest.TestCase):
         code, _, out = self.run_sync(mine, ['n'])
         self.assertEqual(code, 0)
         # The hint names the exact files, not the whole folder.
-        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- dot_claude/private_projects/-home-me-repo/memory/note.md", out)
+        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- ':(literal)dot_claude/private_projects/-home-me-repo/memory/note.md'", out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
 
     def test_sync_pulls_first_when_behind(self):

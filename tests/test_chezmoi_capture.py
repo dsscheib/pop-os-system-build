@@ -121,7 +121,8 @@ class CaptureTests(unittest.TestCase):
         self.assertNotIn('1.0.0/package.json', report)  # Only the outermost deleted folder is reported.
         # The hint names exactly the captured files, never stray files elsewhere in the source.
         hint = next(line for line in out.splitlines() if line.startswith('Commit when ready'))
-        self.assertIn("--literal-pathspecs commit -m 'Capture agent memories and Mise lockfiles' --", hint)
+        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- ", hint)
+        self.assertNotIn('--literal-pathspecs', hint)  # Exported to hooks; see test_sync_status.
         self.assertIn('dot_claude/projects/tracked/memory/MEMORY.md', hint)
         self.assertIn('dot_codex/memories/rollout_summaries/old.md', hint)  # Deletions too.
         self.assertNotIn('dot_bashrc', hint)
