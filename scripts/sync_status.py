@@ -245,9 +245,9 @@ def sync_dotfiles(ask):
         print(f'Files update saved to your dotfiles, not committed yet:{bullets(captured, indent=2, limit=None)}')
         if ask and confirm('Commit them?'):
             # Commit exactly the listed paths: anything else already staged stays staged, uncommitted.
-            if not (run_step(source, '--literal-pathspecs', 'add', '--all', '--', *captured)
-                    and run_step(source, '--literal-pathspecs', 'commit', '--quiet', '-m', COMMIT_MESSAGE,
-                                 '--', *captured)):
+            pathspecs = chezmoi_capture.literal_pathspecs(captured)
+            if not (run_step(source, 'add', '--all', '--', *pathspecs)
+                    and run_step(source, 'commit', '--quiet', '-m', COMMIT_MESSAGE, '--', *pathspecs)):
                 return 1
             print('Committed.')
             state.ahead += 1
