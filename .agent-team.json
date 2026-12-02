@@ -1,0 +1,27 @@
+{
+  "files": {
+    ".agents/agents/auditor-advisor.md": "ef0b390d0b9d6577751dc0be9fa05d267d69118f3a9817be4841761abf6db57d",
+    ".agents/agents/security.md": "4061bd8631175b9d7164bfe9535d4cd05b5f915b1d8a649d8aef244337d67dbe",
+    ".claude/agents/auditor-advisor.md": "95b2b06d85f0e0d11bb8605f4f0c29e4b06f2bbbda0918f9ed090b1ff5e9d1a9",
+    ".claude/agents/security.md": "084bcfded6f2ae7e042a08f6ebce4f2f028cf98fff5621526a1efc61fc34624f"
+  },
+  "format": 1,
+  "sections": {
+    "AGENTS.md": {
+      "delegation": "e5ad5902bf5420f2815da705175c6bf7c98e812af6d2c8dc4ab9153b1ffd1b47"
+    },
+    "CLAUDE.md": {
+      "agents-import": "336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49"
+    },
+    "docs/agent-team/escalation-antigravity.md": {
+      "header": "9ce6a5fa7bc408ea443333be26c47405c70f84c91e14b5e2bceba6790edd82f6",
+      "role-auditor-advisor": "1bede26c701589f377d16aaf310e0a4852cb2ca5f0664c3f9e3c0fea5c5ed833",
+      "role-security": "e2b7e68eaa173da72e0439f47220f2174af5c678eba9dc2f285e6385322275e3"
+    },
+    "docs/agent-team/escalation-claude.md": {
+      "header": "3e704e09d87e03f169cbcb80d9cbe2113b18b2cfaafdbf1e512114c8ea44edac",
+      "role-auditor-advisor": "0eba7a9c461fc7d6932633c1631537c456828ad80b31a0b67a04424b3f00ebf8",
+      "role-security": "20ccf61f01537eed9d5c57d200612b8f0842d07c9fbdff88eab24b29a1f874c1"
+    }
+  }
+}
