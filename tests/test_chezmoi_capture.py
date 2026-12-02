@@ -27,6 +27,12 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(capture.in_root('.codex/memories/a.md', '.codex/memories'))
         self.assertFalse(capture.in_root('.codex/memories_v2/a.md', '.codex/memories'))
 
+    def test_status_paths_lists_both_sides_of_a_rename_but_not_a_copy_source(self):
+        # -z output: a rename or copy entry is followed by its old path as a separate field.
+        porcelain = 'R  new/lock.json\0old/lock.json\0C  copy.md\0orig.md\0 M edited.md\0?? new file.md\0'
+        self.assertEqual(capture.status_paths(porcelain),
+                         ['new/lock.json', 'old/lock.json', 'copy.md', 'edited.md', 'new file.md'])
+
     def test_outermost_drops_nested_paths(self):
         self.assertEqual(capture.outermost(['/h/a/b', '/h/a', '/h/ab', '/h/a/b/c', '/h/a']),
                          ['/h/a', '/h/ab'])
