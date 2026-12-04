@@ -171,7 +171,8 @@ class HibernationTests(unittest.TestCase):
         sleep_conf = self.setup.read('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf')
         self.assertIn('AllowHibernation=yes', sleep_conf)
         self.assertIn('AllowSuspendThenHibernate=yes', sleep_conf)
-        self.assertIn('HibernateDelaySec=15min', sleep_conf)
+        # No fixed delay: systemd hibernates only when the battery runs low.
+        self.assertNotIn('HibernateDelaySec', sleep_conf)
         self.assertEqual(lid.read_text(), '[Login]\nHandleLidSwitch=suspend-then-hibernate\n'
                          'HandleLidSwitchExternalPower=suspend\nHandleLidSwitchDocked=ignore\n')
         lid_backup = lid.with_name(lid.name + '.pre-hibernation')

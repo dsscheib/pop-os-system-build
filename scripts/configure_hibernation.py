@@ -23,8 +23,6 @@ from st_assets import atomic_text
 
 GIB = 1024 ** 3
 SWAP = '/swap/hibernate.swap'
-# How long the lid-close suspend lasts before the machine hibernates.
-HIBERNATE_DELAY = '15min'
 INITRAMFS_TOOLS_RESUME = '/usr/share/initramfs-tools/scripts/local-premount/resume'
 INITRAMFS_TOOLS_CONF = '/etc/initramfs-tools/conf.d/resume'
 # mkinitramfs sources every file in conf.d, not just *.conf, so a backup kept
@@ -74,7 +72,7 @@ polkit.addRule(function(action, subject) {
 SUSPEND_DROPIN = '/etc/systemd/system/systemd-suspend.service.d/90-pop-battery-hibernate.conf'
 SUSPEND_DROPIN_TEXT = '''\
 # Installed by pop-os-system-build (scripts/configure_hibernation.py).
-# On battery, suspend then hibernate after HibernateDelaySec=; on AC, only suspend.
+# On battery, suspend then hibernate when the battery runs low; on AC, only suspend.
 [Service]
 ExecStart=
 ExecStart=/bin/sh -c 'if /usr/bin/systemd-ac-power; then exec /usr/lib/systemd/systemd-sleep suspend; else exec /usr/lib/systemd/systemd-sleep suspend-then-hibernate; fi'
@@ -188,7 +186,7 @@ def main(argv, env, clock=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
             return 0
         delay = hibernate_delay(run)
         if delay is None:
-            log('HibernateDelaySec= is unset or unreadable; not watching this run')
+            log('HibernateDelaySec= is unset or unreadable (hibernating on low battery); not watching this run')
             return 0
         write_state(invocation, clock() + delay)
     elif argv[1] == 'post' and state and state[0] == invocation:
@@ -529,12 +527,14 @@ class Hibernation:
                 self.mark_rebuild_pending()
             self.move_sourced_backups()
             resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n', boot=True)
-        # The lid uses suspend-then-hibernate: suspend first, hibernate after
-        # HIBERNATE_DELAY. If hibernation fails, the machine stays suspended
-        # instead of staying awake.
+        # Suspend on battery uses suspend-then-hibernate. With no HibernateDelaySec=,
+        # systemd hibernates only when the battery nears 5%: suspend costs about 1%
+        # an hour, and some firmware (System76 Lemur Pro) changes its memory map
+        # between boots, so the kernel can reject the image and boot fresh. If
+        # hibernation fails, the machine stays suspended instead of staying awake.
         sleep_changed = self.write('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf',
                                    '[Sleep]\nAllowHibernation=yes\nAllowSuspendThenHibernate=yes\n'
-                                   f'HibernateMode=platform shutdown\nHibernateDelaySec={HIBERNATE_DELAY}\n')
+                                   'HibernateMode=platform shutdown\n')
         sleep = self.run('systemd-analyze', 'cat-config', 'systemd/sleep.conf')
         section, settings = '', {}
         for line in sleep.splitlines():
@@ -582,8 +582,8 @@ class Hibernation:
         if changed:
             print(f'Hibernation configured: {SWAP} ({swap.stat().st_size // GIB} GiB).')
             print('Reboot to load the new resume settings, then test: systemctl hibernate')
-            print(f'After reboot, any suspend on battery (lid, idle timer or menu) hibernates after '
-                  f'{HIBERNATE_DELAY}; on AC it only suspends, and a docked lid is ignored.')
+            print('After reboot, any suspend on battery (lid, idle timer or menu) hibernates when the '
+                  'battery runs low; on AC it only suspends, and a docked lid is ignored.')
             print('A successful hibernate/resume cycle is required to verify hardware and driver support.')
         else:
             print(f'Hibernation already configured: {SWAP} ({swap.stat().st_size // GIB} GiB).')
