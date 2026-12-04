@@ -161,7 +161,7 @@ Extra Ansible options go after `--`, for example `mise run apply -- --diff` or `
 
 ### Roles and tags
 
-Use any of these names with `mise run role <name>`:
+Use any of these names with `mise run role <name>`. Press Tab after `mise run role` to list every tag the playbook has (it asks Ansible, so the list is always current):
 
 | Role (extra tags) | What it sets up |
 | :--- | :--- |
