@@ -1486,5 +1486,95 @@ main "$1"
                     with self.subTest(handler=handler['name']):
                         self.assertIn("'/run/udev/control' is exists", handler['when'])
 
+    def test_pdf_thumbnailer_is_wired_into_desktop_apps_and_check_mode_safe(self):
+        defaults = yaml.safe_load((REPO / 'ansible/group_vars/all/00-defaults.yml').read_text(encoding='utf-8'))
+        self.assertIn('poppler-utils', defaults['apt_desktop_packages'])
+
+        main_tasks = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/tasks/main.yml').read_text(encoding='utf-8'))
+        dirs_task = next(t for t in main_tasks if t['name'] == 'Ensure workstation user directories exist')
+        self.assertIn('{{ workstation_home }}/.local/share/thumbnailers', dirs_task['loop'])
+        self.assertIn('pdf_thumbnailer', dirs_task['tags'])
+        import_task = next(
+            t for t in main_tasks if t.get('ansible.builtin.import_tasks') == 'pdf_thumbnailer.yml'
+        )
+        self.assertIn('pdf_thumbnailer', import_task['tags'])
+
+        tasks = yaml.safe_load(
+            (REPO / 'ansible/roles/desktop_apps/tasks/pdf_thumbnailer.yml').read_text(encoding='utf-8')
+        )
+        script_task = next(t for t in tasks if t['name'] == 'Install pdftoppm wrapper script for PDF thumbnails')
+        entry_task = next(
+            t for t in tasks if t['name'] == 'Register poppler PDF thumbnailer for desktop file managers'
+        )
+        self.assertEqual(script_task['ansible.builtin.copy']['dest'], '{{ workstation_local_bin }}/pdf-thumbnailer')
+        self.assertEqual(script_task['ansible.builtin.copy']['mode'], '0755')
+        self.assertIn('ansible_check_mode', script_task['when'])
+        self.assertEqual(script_task['notify'], 'Clear thumbnail fail cache')
+
+        self.assertEqual(
+            entry_task['ansible.builtin.copy']['dest'],
+            '{{ workstation_home }}/.local/share/thumbnailers/pdf-poppler.thumbnailer',
+        )
+        self.assertEqual(entry_task['ansible.builtin.copy']['mode'], '0644')
+        self.assertIn('ansible_check_mode', entry_task['when'])
+        self.assertEqual(entry_task['notify'], 'Clear thumbnail fail cache')
+        entry_content = entry_task['ansible.builtin.copy']['content']
+        self.assertIn('[Thumbnailer Entry]', entry_content)
+        self.assertIn('MimeType=application/pdf;application/x-pdf;', entry_content)
+        self.assertIn('%s %i %o', entry_content)
+
+        handlers = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/handlers/main.yml').read_text(encoding='utf-8'))
+        clear_handler = next(h for h in handlers if h['name'] == 'Clear thumbnail fail cache')
+        self.assertEqual(
+            clear_handler['ansible.builtin.file'],
+            {'path': '{{ workstation_home }}/.cache/thumbnails/fail', 'state': 'absent'},
+        )
+
+    def test_pdf_thumbnailer_wrapper_renders_synthetic_pdf_to_png(self):
+        if shutil.which('pdftoppm') is None:
+            self.skipTest('pdftoppm is not installed')
+        tasks = yaml.safe_load(
+            (REPO / 'ansible/roles/desktop_apps/tasks/pdf_thumbnailer.yml').read_text(encoding='utf-8')
+        )
+        script_task = next(t for t in tasks if t['name'] == 'Install pdftoppm wrapper script for PDF thumbnails')
+        script_text = script_task['ansible.builtin.copy']['content']
+
+        # MediaBox is 2:1 (e.g. wrap-around spread), CropBox is 1:1 (front cover only).
+        synthetic_pdf = (
+            b'%PDF-1.4\n'
+            b'1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n'
+            b'2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n'
+            b'3 0 obj<</Type/Page/MediaBox[0 0 400 200]/CropBox[200 0 400 200]/Parent 2 0 R>>endobj\n'
+            b'xref\n0 4\n'
+            b'0000000000 65535 f \n'
+            b'0000000009 00000 n \n'
+            b'0000000054 00000 n \n'
+            b'0000000105 00000 n \n'
+            b'trailer<</Size 4/Root 1 0 R>>\n'
+            b'startxref\n192\n%%EOF\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wrapper = tmp_path / 'pdf-thumbnailer'
+            wrapper.write_text(script_text, encoding='utf-8')
+            wrapper.chmod(0o755)
+            pdf_file = tmp_path / 'sample.pdf'
+            pdf_file.write_bytes(synthetic_pdf)
+            out_png = tmp_path / 'thumb.png'
+            result = subprocess.run(
+                [str(wrapper), '128', str(pdf_file), str(out_png)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(out_png.exists())
+            png_bytes = out_png.read_bytes()
+            self.assertTrue(png_bytes.startswith(b'\x89PNG\r\n\x1a\n'))
+            # PNG IHDR width/height at bytes 16..24: 128x128 proves -cropbox was applied.
+            width = int.from_bytes(png_bytes[16:20], 'big')
+            height = int.from_bytes(png_bytes[20:24], 'big')
+            self.assertEqual((width, height), (128, 128))
+
 if __name__ == '__main__':
     unittest.main()

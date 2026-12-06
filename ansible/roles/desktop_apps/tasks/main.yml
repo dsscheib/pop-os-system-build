@@ -12,6 +12,7 @@
     - "{{ workstation_home }}/Downloads"
     - "{{ workstation_local_bin }}"
     - "{{ workstation_home }}/.local/share/applications"
+    - "{{ workstation_home }}/.local/share/thumbnailers"
   tags:
     - desktop_apps
     - desktop_gui
@@ -25,6 +26,7 @@
     - hyper_backup
     - appimagelauncher
     - cosmic_swipe
+    - pdf_thumbnailer
 
 - name: Install Nerd Fonts
   ansible.builtin.import_tasks: fonts.yml
@@ -59,3 +61,10 @@
     - desktop_apps
     - desktop_gui
     - cosmic_swipe
+
+- name: Configure poppler-based PDF thumbnailer for COSMIC Files
+  ansible.builtin.import_tasks: pdf_thumbnailer.yml
+  tags:
+    - desktop_apps
+    - desktop_gui
+    - pdf_thumbnailer
