@@ -303,6 +303,7 @@ apt_desktop_packages:
   - openscad
   - libreoffice
   - evince
+  - poppler-utils
   # sigrok logic-analyzer GUI, CLI, and firmware for Cypress FX2-based analyzers
   - pulseview
   - sigrok-cli

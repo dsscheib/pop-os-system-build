@@ -85,3 +85,8 @@
     daemon_reload: true
   tags:
     - systemd_live
+
+- name: Clear thumbnail fail cache
+  ansible.builtin.file:
+    path: "{{ workstation_home }}/.cache/thumbnails/fail"
+    state: absent
