@@ -27,6 +27,9 @@
         desktop_apps_cosmic_swipe_app_dir: >-
           {{ workstation_home ~ '/Applications/.cosmic-swipe.versions/' ~ pinned_downloads.cosmic_swipe.version
              ~ '/cosmic-swipe-' ~ pinned_downloads.cosmic_swipe.version ~ '-x86_64-linux' }}
+        desktop_apps_cosmic_swipe_dropin_dir: "{{ workstation_home }}/.config/systemd/user/cosmic-swipe.service.d"
+        desktop_apps_in_cosmic_session: >-
+          {{ 'COSMIC' in (lookup('ansible.builtin.env', 'XDG_CURRENT_DESKTOP', default='') | split(':')) }}
 
     - name: Ensure cosmic-swipe versions directory exists
       ansible.builtin.file:
@@ -146,6 +149,43 @@
             mode: "0644"
           notify: Restart cosmic-swipe
 
+        - name: Ensure cosmic-swipe systemd drop-in directory exists
+          ansible.builtin.file:
+            path: "{{ desktop_apps_cosmic_swipe_dropin_dir }}"
+            state: directory
+            mode: "u=rwx"
+
+        # Scope cosmic-swipe to COSMIC sessions so running another desktop alongside COSMIC
+        # (such as Sway) never starts it: bind it to cosmic-session.target instead of
+        # graphical-session.target, and require XDG_CURRENT_DESKTOP=COSMIC.
+        - name: Gate cosmic-swipe systemd user unit to COSMIC sessions
+          ansible.builtin.copy:
+            dest: "{{ desktop_apps_cosmic_swipe_dropin_dir }}/cosmic-only.conf"
+            mode: "0644"
+            content: |
+              # Managed by pop-os-system-build (desktop_apps/cosmic_swipe).
+              # Run cosmic-swipe only inside COSMIC sessions, even when another desktop
+              # is installed alongside COSMIC.
+              [Unit]
+              ConditionEnvironment=XDG_CURRENT_DESKTOP=COSMIC
+              PartOf=
+              PartOf=cosmic-session.target
+              After=
+              After=cosmic-session.target
+
+              [Install]
+              WantedBy=
+              WantedBy=cosmic-session.target
+          when: not ansible_check_mode or desktop_apps_cosmic_swipe_dropin_dir is directory
+          notify: Restart cosmic-swipe
+
+        # Remove the old graphical-session.target enablement symlink so re-enabling below
+        # links cosmic-swipe under cosmic-session.target.wants instead.
+        - name: Remove legacy graphical-session enablement for cosmic-swipe
+          ansible.builtin.file:
+            path: "{{ workstation_home }}/.config/systemd/user/graphical-session.target.wants/cosmic-swipe.service"
+            state: absent
+
         - name: Prune superseded cosmic-swipe versions
           ansible.builtin.import_role:
             name: prune_versions
@@ -154,12 +194,15 @@
             prune_versions_keep: "{{ pinned_downloads.cosmic_swipe.version }}"
 
         # Needs the desktop user's systemd instance, which containers do not have.
+        # Only start it when the current session is COSMIC; outside COSMIC (for example
+        # in Sway or over SSH), enable it for future COSMIC logins without starting it
+        # or reporting false drift on the ConditionEnvironment check.
         - name: Enable and start cosmic-swipe user service
           ansible.builtin.systemd_service:
             name: cosmic-swipe.service
             scope: user
             enabled: true
-            state: started
+            state: "{{ 'started' if (desktop_apps_in_cosmic_session | bool) else omit }}"
             daemon_reload: true
           tags:
             - systemd_live
