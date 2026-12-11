@@ -33,8 +33,8 @@ Upgrades, in order:
             newest releases, after pulling newer dotfiles; then `agy update` (Antigravity).
             Claude Code updates with APT.
   mise      mise outdated (report only; see --bump-mise)
-  dotfiles  offers to sync newer dotfiles before copying changed AI memories and Mise
-            lockfiles into the checkout, then offers to commit and push the copied files.
+  dotfiles  offers to sync newer dotfiles before copying changed Mise lockfiles into
+            the checkout, then offers to commit and push the Mise changes.
 
 Options:
   -y, --yes            Don't ask before APT upgrades

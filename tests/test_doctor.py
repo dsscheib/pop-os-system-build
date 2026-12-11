@@ -39,22 +39,33 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(problems[1].blocking)
         self.assertEqual('1 dotfile change not applied yet:\n      - ~/.config/new', problems[1].summary)
 
-    def test_captured_files_are_a_tip_pointing_at_update_not_a_force(self):
-        status = 'MM .claude/projects/-home-me-repo/memory/MEMORY.md\nMM .bashrc\n'
+    def test_captured_mise_locks_are_a_tip_pointing_at_update_not_a_force(self):
+        lock = '.config/mise/locks/npm-tool/1.0.0/package.json'
+        status = f'MM {lock}\nMM .bashrc\n'
         home = Path(os.environ['HOME'])
         with self.run_returning(0, status), \
                 mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
-                mock.patch.object(doctor.chezmoi_conflicts, '_CAPTURE_PLAN',
-                                  [home / '.claude/projects/-home-me-repo/memory/MEMORY.md']), \
+                mock.patch.object(doctor.chezmoi_conflicts, '_CAPTURE_PLAN', [home / lock]), \
                 mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
             problems = doctor.check_chezmoi_apply()
         fix, tip = problems
         self.assertTrue(fix.blocking)
         self.assertIn('~/.bashrc', fix.summary)
         self.assertFalse(tip.blocking)
-        self.assertIn('MEMORY.md', tip.summary)
+        self.assertIn(f'1 Mise lockfile changed on this machine, not saved to your dotfiles yet:\n      - ~/{lock}',
+                      tip.summary)
         self.assertIn('update --only dotfiles', tip.fix)
         self.assertNotIn('--force', tip.fix)
+
+    def test_legacy_generated_memory_stops_apply_and_points_to_unmanaging(self):
+        memory = '.codex/memories_v2/rollout_summaries/context.md'
+        with self.run_returning(0, f'MM {memory}\n'), \
+                mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \
+                mock.patch.object(doctor.chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
+            (problem,) = doctor.check_chezmoi_apply()
+        self.assertTrue(problem.blocking)
+        self.assertIn(f'~/{memory}', problem.summary)
+        self.assertEqual(problem.fix, 'Back it up and stop managing generated memory with Chezmoi; keep the home copy')
 
     def test_a_failed_chezmoi_status_is_not_reported_as_applied(self):
         with mock.patch.object(doctor.sync_status, 'dotfiles_source', return_value=Path('/src')), \

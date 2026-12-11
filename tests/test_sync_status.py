@@ -17,6 +17,7 @@ sync_status = importlib.import_module('sync_status')
 
 IDENTITY = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@example.invalid',
             'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@example.invalid'}
+LOCKS = 'dot_config/mise/locks'
 
 
 class SyncStatusTests(unittest.TestCase):
@@ -34,9 +35,13 @@ class SyncStatusTests(unittest.TestCase):
     def git(self, cwd, *args):
         return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
+    def write(self, cwd, name, text='x'):
+        path = Path(cwd) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
     def commit(self, cwd, name, text='x'):
-        (Path(cwd) / name).parent.mkdir(parents=True, exist_ok=True)
-        (Path(cwd) / name).write_text(text)
+        self.write(cwd, name, text)
         self.git(cwd, 'add', name)
         self.git(cwd, 'commit', '-q', '-m', name)
 
@@ -116,22 +121,33 @@ class SyncStatusTests(unittest.TestCase):
 
     def test_sync_commits_and_pushes_only_captured_files(self):
         mine, _ = self.clones()
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('remember')
-        (mine / 'dot_config/mise').mkdir(parents=True)
-        (mine / 'dot_config/mise/config.toml').write_text('[tools]')
-        (mine / 'dot_config/mise/private_secrets.toml').write_text('TOKEN=1')
-        (mine / 'stray-secret.env').write_text('TOKEN=1')
+        lock = f'{LOCKS}/npm-tool/1.0.0/private_package.json'
+        codex = 'dot_codex/memories/rollout_summaries/new.md'
+        claude = 'dot_claude/private_projects/-home-me-repo/memory/note.md'
+        v2 = 'dot_codex/memories_v2/old.md'
+        self.commit(mine, claude, 'previous Claude memory')
+        self.commit(mine, v2, 'previous Codex v2 memory')
+        self.git(mine, 'push', '-q')
+        self.write(mine, claude, 'updated Claude memory')
+        self.git(mine, 'add', claude)
+        self.git(mine, 'rm', '-q', v2)
+        self.write(mine, codex, 'new Codex memory')
+        self.write(mine, lock, '{}\n')
+        self.write(mine, 'dot_config/mise/config.toml', '[tools]')
+        self.write(mine, 'dot_config/mise/private_secrets.toml', 'TOKEN=1')
+        self.write(mine, 'stray-secret.env', 'TOKEN=1')
         self.git(mine, 'add', 'stray-secret.env')  # Staged earlier for something else.
         code, _, out = self.run_sync(mine, ['y', 'y'])
         self.assertEqual(code, 0)
         self.assertIn('Committed.', out)
         self.assertIn('Pushed.', out)
         pushed = self.git(self.root / 'remote.git', 'log', '-1', '--name-only', '--format=')
-        self.assertEqual(sorted(pushed.split()), ['dot_claude/private_projects/-home-me-repo/memory/note.md', 'dot_config/mise/config.toml'])
-        self.assertIn('stray-secret.env', out)  # Reported, never committed.
-        self.assertEqual(self.git(mine, 'status', '--porcelain', '--untracked-files=all').split('\n')[:2],
-                         ['A  stray-secret.env', '?? dot_config/mise/private_secrets.toml'])
+        self.assertEqual(sorted(pushed.split()), ['dot_config/mise/config.toml', lock])
+        for path in (claude, codex, v2, 'stray-secret.env'):
+            self.assertIn(path, out.split('left for you')[-1])  # Reported, never committed.
+        self.assertEqual(set(self.git(mine, 'status', '--porcelain', '--untracked-files=all').splitlines()),
+                         {f'M  {claude}', f'D  {v2}', f'?? {codex}', 'A  stray-secret.env',
+                          '?? dot_config/mise/private_secrets.toml'})
 
     def test_commit_hooks_run_without_literal_pathspecs(self):
         # git --literal-pathspecs is exported to hooks as GIT_LITERAL_PATHSPECS=1, which makes
@@ -140,38 +156,34 @@ class SyncStatusTests(unittest.TestCase):
         hook = mine / '.git/hooks/pre-commit'
         hook.write_text('#!/bin/sh\n[ -z "$GIT_LITERAL_PATHSPECS" ] || { echo leaked >&2; exit 1; }\n')
         hook.chmod(0o755)
-        mem = mine / 'dot_claude/private_projects/-home-me-repo/memory'
-        mem.mkdir(parents=True)
-        (mem / 'note[1].md').write_text('remember')  # Pattern characters in a name.
+        path = f'{LOCKS}/npm-tool/1.0.0/package[1].json'  # Pattern characters in a name.
+        self.write(mine, path)
         code, _, out = self.run_sync(mine, ['y', 'n'])
         self.assertEqual(code, 0, out)
         self.assertIn('Committed.', out)
-        self.assertEqual(self.git(mine, 'show', '--name-only', '--format=', 'HEAD').split(),
-                         ['dot_claude/private_projects/-home-me-repo/memory/note[1].md'])
+        self.assertEqual(self.git(mine, 'show', '--name-only', '--format=', 'HEAD').split(), [path])
 
     def test_a_retry_commits_deletions_a_failed_commit_left_staged(self):
         # A failed commit (say, a pre-commit hook) leaves `git add` already run: deletions
         # are staged, and a second `git add -- <deleted path>` matches nothing and fails.
         mine, _ = self.clones()
-        locks = 'dot_config/mise/locks/npm-tool'
-        mem = mine / 'dot_claude/private_projects/-home-me-repo/memory'
+        locks = f'{LOCKS}/npm-tool'
+        removed = f'{LOCKS}/npm-old/1.0.0/private_package.json'
+        added = f'{LOCKS}/npm-new/2.0.0/private_package.json'
         self.commit(mine, f'{locks}/1.0.0/private_package.json', '{"name": "tool"}\n')
-        self.commit(mine, 'dot_claude/private_projects/-home-me-repo/memory/old.md')
+        self.commit(mine, removed, '{"name": "old"}\n')
         # What the failed run staged: a deletion, and a moved lockfile git shows as a rename.
-        self.git(mine, 'rm', '-q', 'dot_claude/private_projects/-home-me-repo/memory/old.md')
+        self.git(mine, 'rm', '-q', removed)
         self.git(mine, 'mv', f'{locks}/1.0.0', f'{locks}/1.0.1')
         self.assertIn(f'R  {locks}/1.0.0/private_package.json -> {locks}/1.0.1/private_package.json',
                       self.git(mine, 'status', '--porcelain'))
-        mem.mkdir(parents=True, exist_ok=True)  # git rm removed the emptied folder.
-        (mem / 'note.md').write_text('remember')
+        self.write(mine, added, '{"name": "new"}\n')
         code, _, out = self.run_sync(mine, ['y', 'n'])
         self.assertEqual(code, 0, out)
         self.assertIn('Committed.', out)
         self.assertEqual(sorted(self.git(mine, 'show', '--name-status', '--no-renames', '--format=', 'HEAD').splitlines()),
-                         ['A\tdot_claude/private_projects/-home-me-repo/memory/note.md',
-                          'A\tdot_config/mise/locks/npm-tool/1.0.1/private_package.json',
-                          'D\tdot_claude/private_projects/-home-me-repo/memory/old.md',
-                          'D\tdot_config/mise/locks/npm-tool/1.0.0/private_package.json'])
+                         [f'A\t{added}', f'A\t{locks}/1.0.1/private_package.json',
+                          f'D\t{removed}', f'D\t{locks}/1.0.0/private_package.json'])
         self.assertEqual(self.git(mine, 'status', '--porcelain'), '')
 
     def test_file_lists_are_one_per_line(self):
@@ -183,23 +195,23 @@ class SyncStatusTests(unittest.TestCase):
 
     def test_only_files_capture_handles_are_committed_not_everything_in_the_folder(self):
         mine, _ = self.clones()
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('x')
-        (mine / 'dot_claude/private_projects/-home-me-repo/session.jsonl').write_text('transcript')
+        lock = f'{LOCKS}/npm-tool/1.0.0/private_package.json'
+        self.write(mine, lock, '{}\n')
+        self.write(mine, 'dot_config/mise/private_extra.toml', '[tools]\n')
         code, _, out = self.run_sync(mine, ['y', 'n'])
         self.assertEqual(code, 0)
         committed = self.git(mine, 'show', '--name-only', '--format=', 'HEAD').split()
-        self.assertEqual(committed, ['dot_claude/private_projects/-home-me-repo/memory/note.md'])
-        self.assertIn('session.jsonl', out.split('left for you')[-1])
+        self.assertEqual(committed, [lock])
+        self.assertIn('private_extra.toml', out.split('left for you')[-1])
 
     def test_scripts_templates_and_encrypted_files_are_never_treated_as_captures(self):
-        mem = 'dot_claude/private_projects/-home-me-repo/memory'
+        locks = f'{LOCKS}/npm-tool/1.0.0'
         is_committable = sync_status.chezmoi_capture.is_committable
-        self.assertTrue(is_committable(f'{mem}/note.md'))
-        self.assertTrue(is_committable(f'{mem}/literal_run_tests.md'))  # A memory file named run_tests.md.
+        self.assertTrue(is_committable(f'{locks}/private_package.json'))
+        self.assertTrue(is_committable(f'{locks}/literal_run_tests.md'))  # A literal name, not a script.
         self.assertTrue(is_committable('dot_config/mise/private_mise.lock'))
         for path in ('dot_config/mise/config.toml.age', 'dot_config/mise/encrypted_config.toml',
-                     'dot_config/mise/config.toml.tmpl', f'{mem}/run_onchange_note.sh', f'{mem}/modify_note.md'):
+                     'dot_config/mise/config.toml.tmpl', f'{locks}/run_onchange_test.sh', f'{locks}/modify_package.json'):
             with self.subTest(path=path):
                 self.assertFalse(is_committable(path))
 
@@ -213,12 +225,12 @@ class SyncStatusTests(unittest.TestCase):
 
     def test_sync_declined_prints_the_commands(self):
         mine, _ = self.clones()
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('remember')
+        lock = f'{LOCKS}/npm-tool/1.0.0/private_package.json'
+        self.write(mine, lock, '{}\n')
         code, _, out = self.run_sync(mine, ['n'])
         self.assertEqual(code, 0)
         # The hint names the exact files, not the whole folder.
-        self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- ':(literal)dot_claude/private_projects/-home-me-repo/memory/note.md'", out)
+        self.assertIn(f"commit -m 'Capture Mise lockfiles' -- ':(literal){lock}'", out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
 
     def test_sync_never_pulls_after_capturing(self):
@@ -285,30 +297,28 @@ class SyncStatusTests(unittest.TestCase):
     def test_sync_lists_every_outgoing_commit_before_pushing(self):
         mine, _ = self.clones()
         self.commit(mine, 'older unpushed work')
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('remember')
+        self.write(mine, f'{LOCKS}/npm-tool/1.0.0/private_package.json', '{}\n')
         code, _, out = self.run_sync(mine, ['y', 'n'])
         self.assertEqual(code, 0)
         self.assertIn('older unpushed work', out)
-        self.assertIn('Capture agent memories', out)
+        self.assertIn('Capture Mise updates', out)
         self.assertIn('Push them with: chezmoi git -- push', out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '2\n')
 
     def test_approval_lists_are_never_cut_short(self):
         mine, _ = self.clones()
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
-        for n in range(15):
-            (mine / f'dot_claude/private_projects/-home-me-repo/memory/note{n:02}.md').write_text('x')
+        locks = [f'{LOCKS}/npm-tool-{n:02}/1.0.0/private_package.json' for n in range(15)]
+        for lock in locks:
+            self.write(mine, lock, '{}\n')
         code, _, out = self.run_sync(mine, ['n'])
         self.assertEqual(code, 0)
-        self.assertEqual(sum(f'dot_claude/private_projects/-home-me-repo/memory/note{n:02}.md' in out.split('Commit when ready')[0] for n in range(15)), 15)
+        self.assertEqual(sum(lock in out.split('Commit when ready')[0] for lock in locks), 15)
         self.assertNotIn('more', out.split('Commit when ready')[0])
 
     def test_no_upstream_means_no_push_offer(self):
         mine, _ = self.clones()
         self.git(mine, 'switch', '-q', '-c', 'local-only')
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory').mkdir(parents=True)
-        (mine / 'dot_claude/private_projects/-home-me-repo/memory/note.md').write_text('x')
+        self.write(mine, f'{LOCKS}/npm-tool/1.0.0/private_package.json', '{}\n')
         code, _, out = self.run_sync(mine, ['y'])  # Only "Commit them?" is asked.
         self.assertEqual(code, 0)
         self.assertIn("doesn't track a GitHub branch", out)

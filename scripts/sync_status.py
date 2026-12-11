@@ -22,7 +22,7 @@ import chezmoi_capture  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 FETCH_TIMEOUT = 30
-COMMIT_MESSAGE = 'Capture agent memories and Mise updates'
+COMMIT_MESSAGE = 'Capture Mise updates'
 PULL = ('pull', '--ff-only', '--no-autostash', '--recurse-submodules')
 SAFE_PULL = 'chezmoi git -- ' + ' '.join(PULL) + ' && chezmoi apply --error-on-conflict'
 PULL_DEFERRED = 4
@@ -139,8 +139,8 @@ def dotfiles_problems(state):
     return _sync_problems(state, pull=f'clean up local Git changes first, then run: {SAFE_PULL}',
                           push='chezmoi git -- push',
                           status='chezmoi git -- status',
-                          commit_fix='update --only dotfiles offers to commit and push AI memory files '
-                                     'and Mise lockfiles; review anything else with chezmoi git -- status')
+                          commit_fix='update --only dotfiles offers to commit and push Mise pin and lockfile '
+                                     'changes; review anything else with chezmoi git -- status')
 
 
 def _sync_problems(state, pull, push, status, commit_fix=None):

@@ -29,10 +29,9 @@
         path: "{{ workstation_home }}/.local/share/chezmoi/.git"
       register: workstation_chezmoi_repo_stat
 
-    # AI agents rewrite their memory files and `mise upgrade` replaces its
-    # lockfiles; for those this machine wins, so copy its changes into the
-    # dotfiles source instead of stopping on them below.
-    - name: Capture AI memory files and Mise lockfiles changed on this machine
+    # `mise upgrade` replaces its lockfiles. Save those changes into the dotfiles
+    # source instead of stopping on them below. Generated AI memories stay local.
+    - name: Capture Mise lockfiles changed on this machine
       ansible.builtin.command:
         argv: "{{ ['python3', repo_root ~ '/scripts/chezmoi_capture.py'] + (['--dry-run'] if ansible_check_mode else []) }}"
       environment:

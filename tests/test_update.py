@@ -125,7 +125,13 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertFalse(any('re-add' in c and 'mise.lock' in c for c in self.calls()))
         self.assertFalse(any(c.startswith('chezmoi add') for c in self.calls()))
 
-    def test_dotfiles_step_captures_agent_and_mise_files(self):
+    def test_help_describes_mise_capture_but_not_agent_memories(self):
+        result = self.run_update('--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('changed Mise lockfiles', result.stdout)
+        self.assertNotIn('memories', result.stdout)
+
+    def test_dotfiles_step_captures_mise_lockfiles(self):
         (self.home / 'dotfiles/.git').mkdir(parents=True)
         self.stub('chezmoi', f'[[ $1 == source-path ]] && echo {self.home}/dotfiles; exit 0')
         self.stub('python3')

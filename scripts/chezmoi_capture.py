@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Copy files that programs on this machine rewrite back into the Chezmoi dotfiles source.
+"""Copy changed Mise per-package lockfiles into the Chezmoi dotfiles source.
 
-AI agents rewrite their memory files and `mise upgrade` replaces its per-package
-lockfiles, so these targets drift from the dotfiles all the time. For them this
-machine wins: files changed or created here are added to the source, and files
-deleted here are forgotten. Files changed only in the source (pulled from another
-machine) are left alone, so `chezmoi apply` still brings those in.
+`mise upgrade` replaces per-package lockfiles. Files changed or created here
+are added to the source and files deleted here are forgotten. Files changed
+only in the source (pulled from another machine) are left alone, so `chezmoi
+apply` still brings those in.
 
-Only areas the dotfiles already manage are touched: a Claude project's memory
-is captured once its memory folder is in the dotfiles, and new projects with
-memories are only listed, since most projects are throwaway test runs. Committing
-is left to you.
+Only the already-managed Mise lock tree is touched. Generated agent memories
+are machine-local, even if an older dotfiles checkout still tracks them.
+Committing is left to you.
 """
 import argparse
 import fnmatch
@@ -22,9 +20,6 @@ import sys
 
 # (managed anchor, captured roots under it), relative to $HOME.
 AREAS = (
-    ('.claude/projects', '.claude/projects/*/memory'),
-    ('.codex/memories', '.codex/memories'),
-    ('.codex/memories_v2', '.codex/memories_v2'),
     ('.config/mise/locks', '.config/mise/locks'),
 )
 
@@ -139,7 +134,7 @@ def is_committable(source_path):
             else:
                 break
             if prefix == 'literal_':
-                break  # The rest is the file's own name (literal_run_tests.md is "run_tests.md").
+                break  # The rest is the file's own name, not another attribute.
         if part.endswith(('.tmpl', '.age')):
             return False
     target = source_to_target(source_path)
@@ -195,7 +190,7 @@ def commit_hint_for(paths):
     quoted = ' '.join(shlex.quote(p) for p in literal_pathspecs(paths))
     # `commit -- <paths>` commits only those paths, even if something else is staged.
     return (f"Commit when ready: chezmoi git -- add --all -- {quoted} && "
-            f"chezmoi git -- commit -m 'Capture agent memories and Mise lockfiles' -- {quoted} && "
+            f"chezmoi git -- commit -m 'Capture Mise lockfiles' -- {quoted} && "
             "chezmoi git -- push (it sends every unpushed commit; check them with: chezmoi git -- log @{u}..)")
 
 

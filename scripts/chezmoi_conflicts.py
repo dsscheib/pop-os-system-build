@@ -11,9 +11,8 @@ on the file as it is now, without asking, so they are left out.
 
 With --explain, print a message instead that shows what changed in each file
 (from `chezmoi diff`) and the two commands that settle it. With --skip-captured,
-leave out files that chezmoi_capture.py copies into the dotfiles before apply
-runs (AI memories, Mise lockfiles): check mode reports what apply would do, and
-apply captures those first.
+leave out Mise lockfiles that chezmoi_capture.py copies into the dotfiles
+before apply runs, so check mode reports what apply would actually do.
 """
 import os
 from pathlib import Path
@@ -39,6 +38,13 @@ def conflicts(status_text):
         if line[0] != ' ' and line[1] != ' ':
             paths.append(line[3:])
     return paths
+
+
+def generated_memory(path):
+    """Whether a relative home path is in a machine-local agent memory directory."""
+    parts = Path(path).parts
+    return (parts[:2] in (('.codex', 'memories'), ('.codex', 'memories_v2')) or
+            (len(parts) >= 4 and parts[:2] == ('.claude', 'projects') and parts[3] == 'memory'))
 
 
 def source_name(path):
@@ -67,8 +73,8 @@ def captured(path, plan=None):
     """Whether chezmoi_capture.py would copy (or forget) ~/`path` before apply.
 
     Asks the capture script for the paths it would actually handle, not just
-    whether `path` is in a capture area: a permissions-only change to a memory
-    folder, for example, is in the area but isn't captured, so apply still stops.
+    whether `path` is in the Mise locks directory: a permissions-only change to a
+    folder, for example, is in that directory but isn't captured, so apply still stops.
     """
     global _CAPTURE_PLAN
     home = Path(os.environ['HOME'])
@@ -150,18 +156,26 @@ def describe(path, diff_text, source, readable=None):
 
 def explain(paths, diff=None, lookup=None, readable=None):
     """A message that shows what changed in each file and how to settle it."""
+    paths = tuple(paths)
     diff = diff or chezmoi_diff
     lookup = lookup or source_name
     lines = ["'chezmoi apply' would stop to ask about these files, because something on this "
-             "computer changed them after Chezmoi last wrote them.",
-             "In each difference below, '-' lines are in the file now and would be removed, "
-             "and '+' lines would be added.", '']
+             "computer changed them after Chezmoi last wrote them."]
+    show_diffs = any(not generated_memory(path) for path in paths)
+    if show_diffs:
+        lines.append("In each difference below, '-' lines are in the file now and would be removed, "
+                     "and '+' lines would be added.")
+    lines.append('')
     for path in paths:
-        lines.extend(describe(path, diff(path), lookup(path), readable=readable(path) if readable else None))
+        if generated_memory(path):
+            lines.extend([f'~/{path}', '  Generated memory belongs on this machine. Back it up, then stop managing it '
+                          'with Chezmoi and keep the home copy.'])
+        else:
+            lines.extend(describe(path, diff(path), lookup(path), readable=readable(path) if readable else None))
         lines.append('')
-    lines.append('Usually a program (often an installer) added something you already have in '
-                 'your dotfiles, so dropping the local change is right. If you made the change on '
-                 'purpose, keep it, then commit and push your dotfiles. Then run this again.')
+    if show_diffs:
+        lines.append('For other dotfiles, check whether the local change was intentional before choosing which '
+                     'version to keep. Then run this again.')
     return '\n'.join(lines)
 
 

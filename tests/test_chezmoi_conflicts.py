@@ -97,6 +97,18 @@ index 1947862..e5fd5b8 100664
         self.assertNotIn('hunter2', message)
         self.assertIn('Encrypted in your dotfiles', message)
 
+    def test_explain_recommends_unmanaging_legacy_memories_without_reading_the_diff(self):
+        paths = ['.codex/memories/old.md', '.codex/memories_v2',
+                 '.claude/projects/example/memory/project.md']
+        diff = mock.Mock(return_value='private generated content')
+        message = chezmoi_conflicts.explain(paths, diff=diff, lookup=lambda p: 'memory.md')
+        diff.assert_not_called()
+        for path in paths:
+            self.assertIn(f'~/{path}', message)
+        self.assertIn('stop managing it with Chezmoi', message)
+        self.assertNotIn('chezmoi apply --force', message)
+        self.assertNotIn('chezmoi re-add', message)
+
     def test_explain_hides_templates_and_lines_that_look_like_secrets(self):
         diff = ('-export PATH=$HOME/bin:$PATH\n'
                 '+export OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz123456\n'
@@ -155,26 +167,34 @@ index 1947862..e5fd5b8 100664
         self.assertIn('and 60 more lines', message)
         self.assertIn("Couldn't show the difference. See it with: chezmoi diff ~/.gone", message)
 
-    def test_skip_captured_leaves_out_files_apply_captures_first(self):
+    def test_skip_captured_leaves_only_captured_mise_files_out_of_the_report(self):
         status = ('MM .claude/projects/-home-me-repo/memory/MEMORY.md\n'
+                  'MM .codex/memories/memory_summary.md\n'
+                  'MM .codex/memories_v2/memory_summary.md\n'
                   'MM .config/mise/locks/npm-tool/1.0.0/package.json\n'
                   'MM .bashrc\n')
         home = Path('/home/me')
-        plan = [home / '.claude/projects/-home-me-repo/memory/MEMORY.md', home / '.config/mise/locks/npm-tool/1.0.0']
+        plan = [home / '.config/mise/locks/npm-tool/1.0.0']
         with mock.patch('sys.stdin', io.StringIO(status)), redirect_stdout(io.StringIO()) as out, \
                 mock.patch.dict('os.environ', {'HOME': str(home)}), \
                 mock.patch.object(chezmoi_conflicts, '_CAPTURE_PLAN', plan), \
                 mock.patch.object(chezmoi_conflicts, 'prompting', side_effect=lambda paths: paths):
             chezmoi_conflicts.main(['--skip-captured'])
-        self.assertEqual(out.getvalue().splitlines(), ['.bashrc'])
+        self.assertEqual(out.getvalue().splitlines(), [
+            '.claude/projects/-home-me-repo/memory/MEMORY.md',
+            '.codex/memories/memory_summary.md',
+            '.codex/memories_v2/memory_summary.md',
+            '.bashrc',
+        ])
 
     def test_a_change_in_a_capture_area_that_capture_skips_is_still_reported(self):
-        # A permissions-only change to a memory folder: in the area, but not captured.
+        # A permissions-only change to a Mise lock folder: in the area, but not captured.
         home = Path('/home/me')
+        lock_dir = '.config/mise/locks/npm-tool/1.0.0'
         with mock.patch.dict('os.environ', {'HOME': str(home)}):
-            self.assertFalse(chezmoi_conflicts.captured('.claude/projects/x/memory', plan=[]))
-            self.assertTrue(chezmoi_conflicts.captured('.claude/projects/x/memory/a.md',
-                                                       plan=[home / '.claude/projects/x/memory/a.md']))
+            self.assertFalse(chezmoi_conflicts.captured(lock_dir, plan=[]))
+            lock = f'{lock_dir}/package.json'
+            self.assertTrue(chezmoi_conflicts.captured(lock, plan=[home / lock]))
 
     def test_explain_flag_prints_nothing_without_conflicts(self):
         with mock.patch('sys.stdin', io.StringIO(' M .bashrc\n')), redirect_stdout(io.StringIO()) as out:
