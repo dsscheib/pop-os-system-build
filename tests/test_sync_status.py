@@ -104,11 +104,11 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(self.run_check(offline)[:2], (0, False))
         self.assertEqual(self.run_check([])[:2], (0, False))
 
-    def run_sync(self, source, answers, update_ok=True):
+    def run_sync(self, source, answers):
         out = io.StringIO()
         with mock.patch.object(sync_status, 'dotfiles_source', return_value=source), \
                 mock.patch.object(sync_status, 'interactive', return_value=True), \
-                mock.patch.object(sync_status, 'chezmoi_update', return_value=update_ok) as update, \
+                mock.patch.object(sync_status, 'apply_dotfiles') as update, \
                 mock.patch('builtins.input', side_effect=answers), redirect_stdout(out), \
                 redirect_stderr(io.StringIO()):
             code = sync_status.sync_dotfiles(ask=True)
@@ -221,15 +221,66 @@ class SyncStatusTests(unittest.TestCase):
         self.assertIn("commit -m 'Capture agent memories and Mise lockfiles' -- ':(literal)dot_claude/private_projects/-home-me-repo/memory/note.md'", out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', 'HEAD'), '1\n')
 
-    def test_sync_pulls_first_when_behind(self):
+    def test_sync_never_pulls_after_capturing(self):
         mine, other = self.clones()
         self.commit(other, 'theirs')
         self.git(other, 'push', '-q')
-        code, updated, out = self.run_sync(mine, ['n'])
-        self.assertEqual((code, updated), (0, False))
-        self.assertIn('Pull them with: chezmoi update', out)
-        code, updated, _ = self.run_sync(mine, ['y'], update_ok=False)
-        self.assertEqual((code, updated), (1, True))
+        captured = mine / 'dot_config/mise/private_mise.lock'
+        captured.parent.mkdir(parents=True)
+        captured.write_text('local capture')
+        code, updated, _ = self.run_sync(mine, [])
+        self.assertEqual((code, updated), (1, False))
+        self.assertEqual(captured.read_text(), 'local capture')
+        self.assertFalse((mine / 'theirs').exists())
+
+    def run_prepare(self, source, answers, *, bump=False):
+        with mock.patch.object(sync_status, 'dotfiles_source', return_value=source), \
+                mock.patch.object(sync_status, 'interactive', return_value=True), \
+                mock.patch.object(sync_status, 'apply_dotfiles', return_value=True) as apply, \
+                mock.patch('builtins.input', side_effect=answers), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = sync_status.prepare_dotfiles(bump=bump, ask=True)
+        return code, apply.called
+
+    def test_prepare_fast_forwards_only_after_approval(self):
+        mine, other = self.clones()
+        self.commit(other, 'theirs')
+        self.git(other, 'push', '-q')
+        self.assertEqual(self.run_prepare(mine, ['n']), (sync_status.PULL_DEFERRED, False))
+        self.assertFalse((mine / 'theirs').exists())
+        self.assertEqual(self.run_prepare(mine, ['y']), (0, True))
+        self.assertEqual((mine / 'theirs').read_text(), 'x')
+        self.assertEqual(self.git(mine, 'stash', 'list'), '')
+
+    def test_prepare_leaves_conflicting_local_and_upstream_pins_untouched(self):
+        mine, other = self.clones()
+        pin = 'dot_config/mise/config.toml'
+        self.commit(other, pin, 'base')
+        self.git(other, 'push', '-q')
+        self.git(mine, 'pull', '--ff-only', '-q')
+        self.commit(other, pin, 'upstream bump')
+        self.git(other, 'push', '-q')
+        self.git(mine, 'config', 'rebase.autoStash', 'true')
+        (mine / pin).write_text('local bump')
+
+        self.assertEqual(self.run_prepare(mine, [], bump=True), (1, False))
+        self.assertEqual(self.run_prepare(mine, []), (1, False))
+        self.assertEqual((mine / pin).read_text(), 'local bump')
+        self.assertEqual(self.git(mine, 'show', f'HEAD:{pin}'), 'base')
+        self.assertEqual(self.git(mine, 'stash', 'list'), '')
+        self.assertEqual(self.git(mine, 'ls-files', '-u'), '')
+
+        # Reproduce a prior failed autostash from plain `chezmoi update`: HEAD is current,
+        # but there are unmerged files. Neither phase may treat current HEAD as safe to use.
+        self.git(mine, 'pull', '--rebase', '--autostash', '-q')
+        self.assertEqual(self.git(mine, 'rev-parse', 'HEAD'), self.git(mine, 'rev-parse', '@{upstream}'))
+        stash = self.git(mine, 'stash', 'list')
+        self.assertIn('autostash', stash)
+        self.assertIn(pin, self.git(mine, 'ls-files', '-u'))
+        self.assertEqual(self.run_prepare(mine, [], bump=True), (1, False))
+        self.assertEqual(self.run_prepare(mine, []), (1, False))
+        self.assertEqual(self.run_sync(mine, [])[:2], (1, False))
+        self.assertEqual(self.git(mine, 'stash', 'list'), stash)
 
     def test_sync_lists_every_outgoing_commit_before_pushing(self):
         mine, _ = self.clones()

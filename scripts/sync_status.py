@@ -4,11 +4,11 @@
   sync_status.py repo [--ask]   before `mise run apply`: warn when this repo is behind
                                 GitHub, has uncommitted changes, or isn't on its main
                                 branch; with --ask (and a terminal), ask whether to go on
-  sync_status.py dotfiles [--ask]
-                                after `update` captures files into the dotfiles: offer to
-                                pull newer dotfiles, then to commit and push captured files
-
-Without a terminal it only prints warnings and the commands to run, and never stops.
+  sync_status.py dotfiles-before-capture [--ask]
+                                check for newer dotfiles before copying local changes in
+  sync_status.py dotfiles-before-bump
+                                bring dotfiles up to date before changing Mise pins
+  sync_status.py dotfiles [--ask]   after capture: offer to commit and push captured files
 """
 import argparse
 from dataclasses import dataclass, field
@@ -23,6 +23,9 @@ import chezmoi_capture  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 FETCH_TIMEOUT = 30
 COMMIT_MESSAGE = 'Capture agent memories and Mise updates'
+PULL = ('pull', '--ff-only', '--no-autostash', '--recurse-submodules')
+SAFE_PULL = 'chezmoi git -- ' + ' '.join(PULL) + ' && chezmoi apply --error-on-conflict'
+PULL_DEFERRED = 4
 
 
 @dataclass
@@ -35,6 +38,7 @@ class GitState:
     behind: int = 0
     changed: list = field(default_factory=list)  # paths with uncommitted changes
     fetch_error: str | None = None
+    unmerged: bool = False
 
 
 @dataclass
@@ -56,6 +60,11 @@ def changed_paths(path):
     return chezmoi_capture.status_paths(git(path, 'status', '--porcelain', '-z', '--untracked-files=all').stdout)
 
 
+def clean_checkout(path):
+    result = git(path, 'status', '--porcelain', '-z', '--untracked-files=all')
+    return result.returncode == 0 and not result.stdout
+
+
 def git_state(path, fetch=True):
     """Return the GitState of the checkout at `path`, or None if it isn't one."""
     try:
@@ -69,6 +78,8 @@ def git_state(path, fetch=True):
     default = git(path, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD').stdout.strip()
     state.default_branch = default.removeprefix('origin/') or None
     state.changed = changed_paths(path)
+    if state.changed:
+        state.unmerged = bool(git(path, 'ls-files', '--unmerged').stdout)
     if state.upstream:
         if fetch:
             try:
@@ -125,7 +136,8 @@ def repo_problems(state):
 
 def dotfiles_problems(state):
     """What's out of step in the Chezmoi source, with the command that fixes each."""
-    return _sync_problems(state, pull='chezmoi update', push='chezmoi git -- push',
+    return _sync_problems(state, pull=f'clean up local Git changes first, then run: {SAFE_PULL}',
+                          push='chezmoi git -- push',
                           status='chezmoi git -- status',
                           commit_fix='update --only dotfiles offers to commit and push AI memory files '
                                      'and Mise lockfiles; review anything else with chezmoi git -- status')
@@ -186,17 +198,20 @@ def check_repo(path, ask):
     return 0
 
 
-def dotfiles_source():
+def dotfiles_source(strict=False):
     try:
-        result = subprocess.run(['chezmoi', 'source-path'], text=True, capture_output=True, check=False)
+        result = subprocess.run(['chezmoi', 'source-path'], text=True, capture_output=True, check=strict)
     except FileNotFoundError:
         return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
     source = Path(result.stdout.strip())
-    return source if result.returncode == 0 and (source / '.git').exists() else None
+    return source if (source / '.git').exists() else None
 
 
-def chezmoi_update():
-    return subprocess.run(['chezmoi', 'update'], check=False).returncode == 0
+def apply_dotfiles():
+    return subprocess.run(['chezmoi', 'apply', '--no-tty', '--error-on-conflict'],
+                          check=False).returncode == 0
 
 
 def run_step(path, *args):
@@ -206,27 +221,85 @@ def run_step(path, *args):
     return result.returncode == 0
 
 
+def dotfiles_error(message):
+    print(f'[ERROR] {message}', file=sys.stderr)
+    return 1
+
+
+def prepare_dotfiles(bump, ask=False):
+    """Fast-forward from a clean checkout, then apply, before capturing or bumping."""
+    try:
+        source = dotfiles_source(strict=True)
+    except subprocess.CalledProcessError:
+        return dotfiles_error("Couldn't read the Chezmoi source directory. Finish any running Chezmoi command and retry.")
+    if source is None:
+        return 0
+    state = git_state(source)
+    if state is None:
+        return dotfiles_error("Couldn't inspect your dotfiles checkout.")
+    if state.unmerged:
+        return dotfiles_error('Your dotfiles have unresolved Git conflicts. Review with: chezmoi git -- status')
+    if bump and not state.upstream:
+        print('[WARN] Your dotfiles branch has no remote to pull from; bumping without checking for newer dotfiles.')
+    if state.fetch_error:
+        if bump or state.behind:
+            return dotfiles_error(f"Couldn't fetch your dotfiles ({state.fetch_error}). No local files were copied or bumped.")
+        # As before, allow a local capture when not known behind, but never offer an offline push.
+        print(f"[WARN] Couldn't check GitHub ({state.fetch_error}).")
+
+    # A successful pull and a failed apply are separate events. Remember the latter even
+    # across runs, so a retry cannot use old home files to replace newly fetched pins.
+    marker_path = git(source, 'rev-parse', '--path-format=absolute', '--git-path',
+                      'pop-workstation-dotfiles-apply-pending')
+    if marker_path.returncode != 0 or not marker_path.stdout.strip():
+        return dotfiles_error("Couldn't locate the dotfiles Git state.")
+    pending = Path(marker_path.stdout.strip())
+    if not (state.behind or pending.exists()):
+        return 0
+    if state.behind and state.ahead:
+        return dotfiles_error('Your dotfiles have diverged from GitHub. Reconcile the commits before running update again.')
+    if state.changed:
+        return dotfiles_error('Your dotfiles checkout has local changes. Review with: chezmoi git -- status. '
+                              'Commit or set them aside before pulling or retrying the apply.')
+    if state.behind:
+        print(f'Your dotfiles are {plural(state.behind, "commit")} behind GitHub '
+              '(another machine pushed changes).')
+        if not bump and not (ask and interactive() and confirm('Fast-forward and apply them before capturing local changes?')):
+            print(f'No local files were copied. Bring your dotfiles up to date with: {SAFE_PULL}')
+            return PULL_DEFERRED
+        # The checkout may have changed while the question was open.
+        if not clean_checkout(source):
+            return dotfiles_error('Your dotfiles checkout is no longer verifiably clean. Review with: chezmoi git -- status')
+        try:
+            pending.touch()
+        except OSError:
+            return dotfiles_error("Couldn't record that the dotfiles need to be applied. Nothing was pulled.")
+        if not run_step(source, *PULL):
+            return dotfiles_error('The dotfiles pull did not complete. No local files were copied or bumped.')
+
+    if not clean_checkout(source):
+        return dotfiles_error('Your dotfiles checkout is no longer verifiably clean. Review with: chezmoi git -- status')
+    if not apply_dotfiles():
+        return dotfiles_error('The dotfiles apply did not complete. Resolve the reported changes and retry. '
+                              'No local files were copied or bumped.')
+    pending.unlink(missing_ok=True)
+    return 0
+
+
 def sync_dotfiles(ask):
-    """After a capture: pull newer dotfiles, then commit and push captured files (asking first)."""
+    """After a capture: offer to commit and push, never pull into these edits."""
     source = dotfiles_source()
     if source is None:
         return 0
     state = git_state(source)
     if state is None:
-        return 0
-    ask = ask and interactive()
-    if state.fetch_error:
-        print(f"[WARN] Couldn't check GitHub for newer dotfiles ({state.fetch_error}).")
+        return dotfiles_error("Couldn't inspect your dotfiles checkout.")
+    if state.unmerged:
+        return dotfiles_error('Your dotfiles have unresolved Git conflicts. Review with: chezmoi git -- status')
     if state.behind:
-        print(f'Your dotfiles are {plural(state.behind, "commit")} behind GitHub '
-              '(another machine pushed changes).')
-        if not (ask and confirm('Pull them now with chezmoi update?')):
-            print('Pull them with: chezmoi update. Then run this again to commit any captured files.')
-            return 0
-        if not chezmoi_update():
-            print("[ERROR] 'chezmoi update' failed; fix what it reported, then run this again.", file=sys.stderr)
-            return 1
-        state = git_state(source, fetch=False)
+        return dotfiles_error('GitHub has newer dotfiles. Local changes were left in the checkout. '
+                              'Review them before syncing: chezmoi git -- status')
+    ask = ask and interactive()
     # Exactly the files capture handles (by their target, not by folder) and the Mise config.
     captured = [p for p in state.changed if chezmoi_capture.is_committable(p)]
     other = [p for p in state.changed if p not in captured]
@@ -275,7 +348,7 @@ def sync_dotfiles(ask):
             tip = expected.stdout.strip()
             if git(source, 'merge-base', '--is-ancestor', tip, commit).returncode != 0:
                 print("[ERROR] Your dotfiles have diverged from GitHub, so nothing was pushed. "
-                      "Reconcile them with: chezmoi update", file=sys.stderr)
+                      "Reconcile the commits before pushing.", file=sys.stderr)
                 return 1
             remote_tip = git(source, 'ls-remote', remote, f'refs/heads/{branch}', timeout=FETCH_TIMEOUT)
             if remote_tip.returncode != 0 or remote_tip.stdout.split()[:1] != [tip]:
@@ -295,11 +368,13 @@ def sync_dotfiles(ask):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('what', choices=('repo', 'dotfiles'))
+    parser.add_argument('what', choices=('repo', 'dotfiles', 'dotfiles-before-capture', 'dotfiles-before-bump'))
     parser.add_argument('--ask', action='store_true', help='ask before going on (only with a terminal)')
     args = parser.parse_args(argv)
     if args.what == 'repo':
         return check_repo(REPO, args.ask)
+    if args.what.startswith('dotfiles-before-'):
+        return prepare_dotfiles(bump=args.what == 'dotfiles-before-bump', ask=args.ask)
     return sync_dotfiles(args.ask)
 
 

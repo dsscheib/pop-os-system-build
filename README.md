@@ -153,11 +153,13 @@ Now that your dotfiles and Mise tools are in place, this second run sets up ever
 | Run just one area | `mise run role browsers` (several at once: `mise run role gcc,llvm`) |
 | Update installed software (APT, Flatpak, Neovim and tmux plugins, and your AI tools: Codex, Copilot and Antigravity; reports firmware and Mise updates), and save AI memory files and Mise changes to your dotfiles (it asks before committing and pushing) | `mise run update` |
 | Find out what's out of date or out of step, with the command that fixes each thing (it only looks, apart from a `git fetch`) | `mise run doctor` |
-| Pull dotfile changes (also installs updated Mise tools) | `chezmoi update` |
+| Pull dotfile changes from a clean checkout, then apply them (also installs updated Mise tools) | `chezmoi git -- pull --ff-only --no-autostash --recurse-submodules && chezmoi apply --error-on-conflict` |
 | Upgrade runtimes and CLIs pinned in your dotfiles | `mise run update -- --only mise --bump-mise`, then review and commit your dotfiles |
 | Check this repo's pinned downloads for new releases | `mise run pins` (update one with `mise run pins -- --bump NAME`) |
 
 Extra Ansible options go after `--`, for example `mise run apply -- --diff` or `mise run plan -- --tags system`. See [docs/updating.md](docs/updating.md) for what each update covers and how to roll back.
+
+`mise run update` checks for incoming dotfiles before capturing local files or bumping Mise pins. It won't autostash or rebase your dotfiles. If the checkout is behind and has uncommitted changes, or a previous pull left Git conflicts, review them with `chezmoi git -- status` before retrying. If the pull succeeds but Chezmoi can't apply it, resolve the reported home-file changes so the next update can finish applying before it saves or bumps anything.
 
 ### Roles and tags
 
