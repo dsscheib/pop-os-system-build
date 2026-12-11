@@ -64,15 +64,22 @@ def check_chezmoi_apply():
         return [Problem("Couldn't check whether your dotfiles are applied (chezmoi status failed)",
                         'chezmoi status, and fix the error it shows')]
     stuck = chezmoi_conflicts.prompting(chezmoi_conflicts.conflicts(status))
-    # AI memories and Mise lockfiles are copied into the dotfiles by update and apply;
+    # Mise per-package lockfiles are copied into the dotfiles by update and apply;
     # forcing them would throw away this machine's changes.
-    captured = [path for path in stuck if chezmoi_conflicts.captured(path)]
-    problems = [Problem(f'~/{path} was changed outside Chezmoi, so applying your dotfiles would stop on it',
-                        f'chezmoi diff ~/{path}, then chezmoi apply --force ~/{path} (use your dotfiles) '
-                        f'or chezmoi re-add ~/{path} (keep the local change)')
-                for path in stuck if path not in captured]
+    captured = []
+    problems = []
+    for path in stuck:
+        if chezmoi_conflicts.generated_memory(path):
+            fix = 'Back it up and stop managing generated memory with Chezmoi; keep the home copy'
+        elif chezmoi_conflicts.captured(path):
+            captured.append(path)
+            continue
+        else:
+            fix = (f'chezmoi diff ~/{path}, then chezmoi apply --force ~/{path} (use your dotfiles) '
+                   f'or chezmoi re-add ~/{path} (keep the local change)')
+        problems.append(Problem(f'~/{path} was changed outside Chezmoi, so applying your dotfiles would stop on it', fix))
     if captured:
-        problems.append(Problem(f'{plural(len(captured), "AI memory or Mise lock file")} changed on this machine, '
+        problems.append(Problem(f'{plural(len(captured), "Mise lockfile")} changed on this machine, '
                                 f'not saved to your dotfiles yet:{bullets(["~/" + p for p in captured])}',
                                 'update --only dotfiles (it saves them, then offers to commit and push)',
                                 blocking=False))
