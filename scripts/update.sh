@@ -33,9 +33,8 @@ Upgrades, in order:
             newest releases, after pulling newer dotfiles; then `agy update` (Antigravity).
             Claude Code updates with APT.
   mise      mise outdated (report only; see --bump-mise)
-  dotfiles  copy AI memory files and Mise lockfiles changed on this machine into your
-            Chezmoi dotfiles, so `chezmoi apply` doesn't stop on them. Then offers to pull
-            newer dotfiles from GitHub, and to commit and push the copied files.
+  dotfiles  offers to sync newer dotfiles before copying changed AI memories and Mise
+            lockfiles into the checkout, then offers to commit and push the copied files.
 
 Options:
   -y, --yes            Don't ask before APT upgrades
@@ -43,7 +42,7 @@ Options:
   --only STEP[,STEP]   Run only these steps
   --bump-mise          Also run `mise upgrade --bump` and re-add the Mise config to Chezmoi
                        (you review and commit the dotfiles change). First pulls your
-                       dotfiles with `chezmoi update` if they're behind their remote.
+                       dotfiles if they're behind their remote, without autostashing.
   -h, --help           Show this help
 EOF
 }
@@ -167,23 +166,7 @@ step_mise() {
 # newer dotfiles first, so the bump starts from the latest Mise config.
 sync_dotfiles_before_bump() {
   command -v chezmoi >/dev/null || return 0
-  local source behind
-  source=$(chezmoi source-path 2>/dev/null) && [[ -d $source/.git ]] || return 0
-  if ! git -C "$source" rev-parse --verify --quiet '@{upstream}' >/dev/null; then
-    log_warn "Your dotfiles branch has no remote to pull from; bumping without checking for newer dotfiles."
-    return 0
-  fi
-  if ! git -C "$source" fetch --quiet; then
-    log_error "Couldn't fetch your dotfiles to check for newer commits, so nothing was bumped. Try again when you're online."
-    return 1
-  fi
-  behind=$(git -C "$source" rev-list --count 'HEAD..@{upstream}') || return 1
-  (( behind > 0 )) || return 0
-  log_info "Your dotfiles are $behind commit(s) behind their remote; pulling them first with: chezmoi update"
-  if ! chezmoi update; then
-    log_error "'chezmoi update' failed, so nothing was bumped. Fix what it reported, then run this again."
-    return 1
-  fi
+  python3 "$SCRIPT_DIR/sync_status.py" dotfiles-before-bump
 }
 
 # Copy a bumped Mise config into the dotfiles. Returns 0 (saved), 1 (failed)
@@ -292,9 +275,11 @@ capture_dotfiles() {
 step_dotfiles() {
   command -v chezmoi >/dev/null || return 3
   local source
-  source=$(chezmoi source-path 2>/dev/null) && [[ -d $source/.git ]] || return 3
+  source=$(chezmoi source-path) || return 1
+  [[ -d $source/.git ]] || return 3
+  python3 "$SCRIPT_DIR/sync_status.py" dotfiles-before-capture --ask || return $?
   capture_dotfiles --no-hint || return 1
-  # Asks before pulling, committing or pushing; without a terminal it only prints the commands.
+  # Asks before committing or pushing. Pulling after capture would put those changes at risk.
   python3 "$SCRIPT_DIR/sync_status.py" dotfiles --ask || return 1
 }
 
@@ -316,6 +301,7 @@ main() {
     case $rc in
       0) summary+=("$step: ok") ;;
       3) summary+=("$step: skipped (not installed or not configured)") ;;
+      4) summary+=("$step: skipped (dotfiles sync deferred)") ;;
       *) summary+=("$step: FAILED"); failed=1 ;;
     esac
   done

@@ -9,6 +9,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 UPDATE_SH = REPO / 'scripts/update.sh'
 BASH = shutil.which('bash')
+PYTHON = shutil.which('python3')
 
 
 class UpdateScriptTests(unittest.TestCase):
@@ -22,7 +23,8 @@ class UpdateScriptTests(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.root / 'calls.log'
         # Only these real tools are visible; everything else must be stubbed.
-        for tool in ('timeout', 'git', 'cat'):
+        # Git's recursive pull invokes its submodule shell helper, even in a repo with none.
+        for tool in ('timeout', 'git', 'cat', 'basename', 'sed', 'uname'):
             real = shutil.which(tool)
             if real:
                 (self.bin / tool).symlink_to(real)
@@ -129,8 +131,11 @@ class UpdateScriptTests(unittest.TestCase):
         self.stub('python3')
         result = self.run_update('--only', 'dotfiles')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py --no-hint', self.calls())
-        self.assertIn(f'python3 {REPO}/scripts/sync_status.py dotfiles --ask', self.calls())
+        self.assertEqual([c for c in self.calls() if c.startswith('python3 ')], [
+            f'python3 {REPO}/scripts/sync_status.py dotfiles-before-capture --ask',
+            f'python3 {REPO}/scripts/chezmoi_capture.py --no-hint',
+            f'python3 {REPO}/scripts/sync_status.py dotfiles --ask',
+        ])
         self.assertIn('dotfiles: ok', result.stdout)
 
     def test_dotfiles_step_skips_without_a_chezmoi_repo(self):
@@ -144,10 +149,17 @@ class UpdateScriptTests(unittest.TestCase):
     def test_dotfiles_step_reports_capture_failure(self):
         (self.home / 'dotfiles/.git').mkdir(parents=True)
         self.stub('chezmoi', f'[[ $1 == source-path ]] && echo {self.home}/dotfiles; exit 0')
-        self.stub('python3', 'exit 1')
+        self.stub('python3', '[[ $1 == */chezmoi_capture.py ]] && exit 1; exit 0')
         result = self.run_update('--only', 'dotfiles')
         self.assertEqual(result.returncode, 1)
         self.assertIn('dotfiles: FAILED', result.stdout)
+
+    def test_dotfiles_step_does_not_capture_when_the_pull_is_deferred(self):
+        self.bump_stubs(self.dotfiles_repo(behind=1))
+        result = self.run_update('--only', 'dotfiles')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('dotfiles sync deferred', result.stdout)
+        self.assertFalse(any('chezmoi_capture.py' in c for c in self.calls()))
 
     def test_bump_mise_adds_new_per_package_lockfiles(self):
         config = self.home / '.config/mise'
@@ -187,35 +199,44 @@ class UpdateScriptTests(unittest.TestCase):
         git('push', 'origin', 'HEAD:main', cwd=other)
         return source
 
-    def bump_stubs(self, source, chezmoi_update='exit 0'):
+    def bump_stubs(self, source, chezmoi_apply='exit 0'):
         self.stub('mise', '[[ $1 == outdated ]] && echo "node 24 26"; exit 0')
         self.stub('chezmoi', f'[[ $1 == source-path && -z $2 ]] && echo {source}\n'
-                             f'[[ $1 == update ]] && {{ {chezmoi_update}; }}\nexit 0')
-        self.stub('python3')
+                             f'[[ $1 == apply ]] && {{ {chezmoi_apply}; }}\nexit 0')
+        self.stub('python3', f'[[ $1 == */sync_status.py ]] && exec "{PYTHON}" "$@"; exit 0')
 
     def test_bump_mise_pulls_newer_dotfiles_before_bumping(self):
         self.bump_stubs(self.dotfiles_repo(behind=2))
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('2 commit(s) behind', result.stdout)
+        self.assertIn('2 commits behind', result.stdout)
         calls = self.calls()
-        self.assertLess(calls.index('chezmoi update'), calls.index('mise outdated --bump'))
+        self.assertLess(calls.index('chezmoi apply --no-tty --error-on-conflict'), calls.index('mise outdated --bump'))
         self.assertIn('mise upgrade --bump', calls)
 
     def test_bump_mise_skips_pull_when_dotfiles_are_current(self):
         self.bump_stubs(self.dotfiles_repo(behind=0))
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('chezmoi update', self.calls())
+        self.assertFalse(any(c.startswith('chezmoi apply') for c in self.calls()))
         self.assertIn('mise upgrade --bump', self.calls())
 
-    def test_bump_mise_stops_when_pull_fails(self):
-        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_update='exit 1')
+    def test_bump_mise_retries_failed_apply_before_bumping(self):
+        source = self.dotfiles_repo(behind=1)
+        self.bump_stubs(source, chezmoi_apply='exit 1')
         result = self.run_update('--only', 'mise', '--bump-mise')
         self.assertEqual(result.returncode, 1)
         self.assertIn('mise: FAILED', result.stdout)
-        self.assertIn('nothing was bumped', result.stderr)
+        self.assertIn('No local files were copied or bumped', result.stderr)
         self.assertNotIn('mise upgrade --bump', self.calls())
+        self.assertIn('chezmoi apply --no-tty --error-on-conflict', self.calls())
+        self.log.unlink()
+        self.bump_stubs(source)
+        retry = self.run_update('--only', 'mise', '--bump-mise')
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertNotIn('behind GitHub', retry.stdout)
+        calls = self.calls()
+        self.assertLess(calls.index('chezmoi apply --no-tty --error-on-conflict'), calls.index('mise upgrade --bump'))
 
     def test_bump_mise_stops_when_remote_is_unreachable(self):
         source = self.dotfiles_repo(behind=0)
@@ -226,11 +247,21 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertIn("Couldn't fetch your dotfiles", result.stderr)
         self.assertNotIn('mise upgrade --bump', self.calls())
 
+    def test_update_does_not_write_when_chezmoi_source_is_unavailable(self):
+        self.stub('mise', '[[ $1 == outdated ]] && echo "node 24 26"; exit 0')
+        self.stub('chezmoi', '[[ $1 == source-path ]] && exit 1; exit 0')
+        self.stub('python3', f'[[ $1 == */sync_status.py ]] && exec "{PYTHON}" "$@"; exit 0')
+        result = self.run_update('--only', 'mise,dotfiles', '--bump-mise')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('mise: FAILED', result.stdout)
+        self.assertIn('dotfiles: FAILED', result.stdout)
+        self.assertFalse(any('chezmoi_capture.py' in c or 'mise upgrade' in c for c in self.calls()))
+
     def test_report_without_bump_does_not_pull_dotfiles(self):
         self.bump_stubs(self.dotfiles_repo(behind=1))
         result = self.run_update('--only', 'mise')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('chezmoi update', self.calls())
+        self.assertFalse(any(c.startswith('chezmoi apply') for c in self.calls()))
 
     def mise_config(self, tools):
         config = self.home / '.config/mise'
@@ -262,7 +293,8 @@ class UpdateScriptTests(unittest.TestCase):
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        self.assertLess(calls.index('chezmoi update'), calls.index('mise upgrade --bump npm:@github/copilot'))
+        self.assertLess(calls.index('chezmoi apply --no-tty --error-on-conflict'),
+                        calls.index('mise upgrade --bump npm:@github/copilot'))
 
     def test_ai_step_reads_only_real_tools_entries(self):
         config = self.home / '.config/mise'
@@ -282,7 +314,7 @@ class UpdateScriptTests(unittest.TestCase):
 
     def test_agy_still_updates_when_the_dotfiles_cannot_be_pulled(self):
         self.mise_config(['npm:@openai/codex'])
-        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_update='exit 1')
+        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_apply='exit 1')
         self.stub('agy')
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 1)  # Still reported: Codex wasn't bumped.
@@ -295,7 +327,7 @@ class UpdateScriptTests(unittest.TestCase):
         self.stub('agy')
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('chezmoi update', self.calls())
+        self.assertFalse(any(c.startswith('chezmoi apply') for c in self.calls()))
         self.assertIn('agy update', self.calls())
 
     def test_ai_step_skips_without_ai_tools(self):
