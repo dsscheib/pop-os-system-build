@@ -1312,6 +1312,85 @@ main "$1"
         service = next(t for t in configure if t['name'] == 'Enable and start cosmic-swipe user service')
         self.assertIn('systemd_live', service['tags'])
 
+    def test_cosmic_swipe_service_is_gated_to_cosmic_sessions(self):
+        # Upstream cosmic-swipe.service targets graphical-session.target with no session
+        # guard. Gate it to COSMIC so another desktop installed alongside COSMIC never runs it,
+        # and only start/restart it when the current session is COSMIC.
+        _, configure = self._cosmic_swipe_tasks()
+        names = [t['name'] for t in configure]
+
+        dropin_dir = next(t for t in configure if t['name'] == 'Ensure cosmic-swipe systemd drop-in directory exists')
+        self.assertEqual(dropin_dir['ansible.builtin.file']['mode'], 'u=rwx')
+
+        dropin = next(t for t in configure if t['name'] == 'Gate cosmic-swipe systemd user unit to COSMIC sessions')
+        self.assertEqual(
+            dropin['ansible.builtin.copy']['dest'],
+            '{{ desktop_apps_cosmic_swipe_dropin_dir }}/cosmic-only.conf',
+        )
+        self.assertEqual(dropin['notify'], 'Restart cosmic-swipe')
+        self.assertIn('not ansible_check_mode', dropin['when'])
+        content = dropin['ansible.builtin.copy']['content']
+        for expected_line in (
+            'ConditionEnvironment=XDG_CURRENT_DESKTOP=COSMIC',
+            'PartOf=\nPartOf=cosmic-session.target',
+            'After=\nAfter=cosmic-session.target',
+            'WantedBy=\nWantedBy=cosmic-session.target',
+        ):
+            self.assertIn(expected_line, content)
+
+        legacy = next(t for t in configure if t['name'] == 'Remove legacy graphical-session enablement for cosmic-swipe')
+        self.assertEqual(legacy['ansible.builtin.file']['state'], 'absent')
+        self.assertIn('graphical-session.target.wants/cosmic-swipe.service', legacy['ansible.builtin.file']['path'])
+        self.assertLess(
+            names.index('Remove legacy graphical-session enablement for cosmic-swipe'),
+            names.index('Enable and start cosmic-swipe user service'),
+        )
+
+        service = next(t for t in configure if t['name'] == 'Enable and start cosmic-swipe user service')
+        state_expr = service['ansible.builtin.systemd_service']['state']
+        self.assertIn('desktop_apps_in_cosmic_session', state_expr)
+        self.assertIn('omit', state_expr)
+
+        handlers = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/handlers/main.yml').read_text(encoding='utf-8'))
+        restart = next(h for h in handlers if h['name'] == 'Restart cosmic-swipe')
+        self.assertIn('desktop_apps_in_cosmic_session', restart['when'])
+
+    @unittest.skipUnless(shutil.which('systemctl'), 'systemctl not available')
+    def test_cosmic_swipe_dropin_enables_under_cosmic_session_target(self):
+        _, configure = self._cosmic_swipe_tasks()
+        dropin = next(t for t in configure if t['name'] == 'Gate cosmic-swipe systemd user unit to COSMIC sessions')
+        unit_dir = self.root / 'etc/systemd/user'
+        dropin_dir = unit_dir / 'cosmic-swipe.service.d'
+        dropin_dir.mkdir(parents=True)
+
+        unit_file = unit_dir / 'cosmic-swipe.service'
+        unit_file.write_text(
+            '[Unit]\n'
+            'Description=Extra touchpad gestures for COSMIC\n'
+            'PartOf=graphical-session.target\n'
+            'After=graphical-session.target\n\n'
+            '[Service]\n'
+            'ExecStart=/bin/true\n\n'
+            '[Install]\n'
+            'WantedBy=graphical-session.target\n',
+            encoding='utf-8',
+        )
+        os.chmod(unit_file, 0o644)
+
+        dropin_file = dropin_dir / 'cosmic-only.conf'
+        dropin_file.write_text(dropin['ansible.builtin.copy']['content'], encoding='utf-8')
+        os.chmod(dropin_file, 0o644)
+
+        result = subprocess.run(
+            ['systemctl', '--global', f'--root={self.root}', 'enable', 'cosmic-swipe.service'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue((unit_dir / 'cosmic-session.target.wants/cosmic-swipe.service').is_symlink())
+        self.assertFalse((unit_dir / 'graphical-session.target.wants/cosmic-swipe.service').exists())
+
     def test_cosmic_swipe_pin_matches_release_archive_layout(self):
         # The tasks find files under cosmic-swipe-<version>-x86_64-linux/; a bump to a release
         # with a different archive name must fail here rather than on a workstation.
