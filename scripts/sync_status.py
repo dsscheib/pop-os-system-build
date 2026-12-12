@@ -168,7 +168,7 @@ def print_problems(title, problems, out):
 
 
 def interactive():
-    return sys.stdin.isatty()
+    return sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def confirm(question):

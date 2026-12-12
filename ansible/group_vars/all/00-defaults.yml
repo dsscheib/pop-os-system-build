@@ -53,7 +53,7 @@ workstation_path: "{{ workstation_local_bin }}:{{ workstation_home }}/.local/sha
 workstation_nvim_restored_file: "{{ workstation_home }}/.local/state/pop-workstation/nvim-restored-lazy-lock.sha256"
 # Chezmoi that `mise run auth` runs on a fresh machine, before your dotfiles
 # (and their Mise pins) exist. Bump with: mise run pins -- --bump chezmoi-bootstrap
-chezmoi_bootstrap_version: "v2.74.2"
+chezmoi_bootstrap_version: "v2.75.0"
 snapper_rollback_commit: "04488f2350e8ec214277fe7de608492a9ee665a7"
 install_samsung_970_evo_nvme_rule: false
 
