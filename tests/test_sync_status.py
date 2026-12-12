@@ -3,6 +3,7 @@ import importlib
 import io
 import os
 from pathlib import Path
+import pty
 import shutil
 import subprocess
 import sys
@@ -374,6 +375,41 @@ class SyncStatusTests(unittest.TestCase):
         self.assertIn('ours', out)
         self.assertIn('Pushed.', out)
         self.assertEqual(self.git(mine, 'rev-list', '--count', '@{upstream}..HEAD'), '0\n')
+
+    def test_interactive_requires_both_stdin_and_stdout_to_be_ttys(self):
+        for stdin_tty, stdout_tty, expected in (
+            (True, True, True),
+            (True, False, False),
+            (False, True, False),
+            (False, False, False),
+        ):
+            with self.subTest(stdin_tty=stdin_tty, stdout_tty=stdout_tty), \
+                    mock.patch.object(sync_status.sys.stdin, 'isatty', return_value=stdin_tty), \
+                    mock.patch.object(sync_status.sys.stdout, 'isatty', return_value=stdout_tty):
+                self.assertEqual(sync_status.interactive(), expected)
+
+    def test_prepare_does_not_prompt_when_stdout_is_captured_even_with_tty_stdin(self):
+        mine, other = self.clones()
+        self.commit(other, 'theirs')
+        self.git(other, 'push', '-q')
+        stub_bin = self.root / 'bin'
+        stub_bin.mkdir()
+        chezmoi = stub_bin / 'chezmoi'
+        chezmoi.write_text(f'#!/bin/sh\nprintf "%s\\n" "{mine}"\n')
+        chezmoi.chmod(0o755)
+        env = dict(os.environ, PATH=f'{stub_bin}:{os.environ.get("PATH", "")}')
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run(
+                [sys.executable, str(REPO / 'scripts/sync_status.py'), 'dotfiles-before-capture', '--ask'],
+                env=env, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, timeout=10, check=False,
+            )
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(result.returncode, sync_status.PULL_DEFERRED, result.stderr)
+        self.assertFalse((mine / 'theirs').exists())
 
 
 if __name__ == '__main__':

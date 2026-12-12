@@ -37,7 +37,7 @@ class UpdateScriptTests(unittest.TestCase):
     def run_update(self, *arguments):
         env = {'HOME': str(self.home), 'PATH': str(self.bin), 'LC_ALL': 'C'}
         return subprocess.run([BASH, str(UPDATE_SH), *arguments], env=env,
-                              capture_output=True, text=True, timeout=60)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -364,6 +364,11 @@ class UpdateScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('mise: FAILED', result.stdout)
         self.assertIn('mise rate limit error', result.stderr)
+
+    def test_run_update_detaches_stdin_from_terminal(self):
+        self.stub('flatpak', '[[ /dev/stdin -ef /dev/null ]] || exit 99')
+        result = self.run_update('--only', 'flatpak')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__':
