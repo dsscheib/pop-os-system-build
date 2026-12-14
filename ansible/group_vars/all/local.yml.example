@@ -8,7 +8,7 @@
 # Neovim configuration repository (HTTPS). The first `mise run apply` clones it
 # before any GitHub sign-in, so leave it unset until after `mise run auth` if the
 # repo is private.
-# nvim_config_repo: "https://github.com/your-username/astronvim_v6"
+# nvim_config_repo: "https://github.com/your-username/astronvim"
 # nvim_config_ref: ""
 
 # Snapper runs by default (set enable_snapper: false on non-Btrfs hosts);
