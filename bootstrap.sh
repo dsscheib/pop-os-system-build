@@ -4,9 +4,9 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-MISE_VERSION="v2026.12.9"
-MISE_URL="https://github.com/jdx/mise/releases/download/v2026.12.9/mise-v2026.12.9-linux-x64"
-MISE_SHA256="36e459756b4bbd30597f8218d87accd675a1ce41fc3494d9e7bb751966cf0d03"
+MISE_VERSION="v2026.12.11"
+MISE_URL="https://github.com/jdx/mise/releases/download/v2026.12.11/mise-v2026.12.11-linux-x64"
+MISE_SHA256="5096d3136955bbb50a224aae8eb98672f2063600883ecde30a6e707215745b11"
 
 UV_VERSION="0.13.15"
 UV_URL="https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz"
