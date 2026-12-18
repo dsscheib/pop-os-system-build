@@ -276,80 +276,81 @@ class UpdateScriptTests(unittest.TestCase):
         (config / 'mise.lock').write_text('')
         return config
 
-    def test_ai_step_bumps_only_the_ai_tools_in_the_config_and_updates_agy(self):
-        config = self.mise_config(['npm:@openai/codex', 'node'])
+    def install_ai_npm_bins(self, *bins):
+        bin_dir = self.home / '.local/share/pop-workstation/ai-npm/bin'
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        for name in bins:
+            path = bin_dir / name
+            path.write_text('#!/bin/sh\nexit 0\n')
+            path.chmod(0o755)
+        return bin_dir.parent
+
+    def test_ai_step_updates_installed_rolling_npm_clis_and_agy_without_touching_dotfiles(self):
+        prefix = self.install_ai_npm_bins('codex')
+        self.stub('npm')
+        self.stub('agy')
         self.stub('mise')
         self.stub('chezmoi')
-        self.stub('python3')
-        self.stub('agy')
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
-        # Copilot isn't in this config, and node isn't an AI tool.
-        self.assertIn('mise upgrade --bump npm:@openai/codex', calls)
-        self.assertIn(f'chezmoi re-add {config}/config.toml {config}/mise.lock', calls)
-        # The dotfiles step, not this one, offers the commit.
-        self.assertIn(f'python3 {REPO}/scripts/chezmoi_capture.py --no-hint', calls)
+        self.assertIn(f'npm install -g --prefix {prefix} --no-fund --no-audit @openai/codex@latest', calls)
         self.assertIn('agy update', calls)
+        self.assertFalse(any(c.startswith(('mise ', 'chezmoi ')) for c in calls))
         self.assertIn('ai: ok', result.stdout)
 
-    def test_ai_step_pulls_newer_dotfiles_before_bumping(self):
-        self.mise_config(['npm:@github/copilot'])
-        self.bump_stubs(self.dotfiles_repo(behind=1))
+    def test_ai_step_updates_both_codex_and_copilot_when_both_are_installed(self):
+        prefix = self.install_ai_npm_bins('codex', 'copilot')
+        self.stub('npm')
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.calls()
-        self.assertLess(calls.index('chezmoi apply --no-tty --error-on-conflict'),
-                        calls.index('mise upgrade --bump npm:@github/copilot'))
+        self.assertIn(
+            f'npm install -g --prefix {prefix} --no-fund --no-audit @openai/codex@latest @github/copilot@latest',
+            self.calls(),
+        )
+        self.assertIn('ai: ok', result.stdout)
 
-    def test_ai_step_reads_only_real_tools_entries(self):
+    def test_ai_step_warns_about_legacy_mise_pins_without_bumping_them(self):
         config = self.home / '.config/mise'
         config.mkdir(parents=True)
         (config / 'config.toml').write_text(
             '[settings]\n"npm:@github/copilot" = "not a tool"\n'
-            '[tools] # pinned versions\n'                   # A comment after the header is valid TOML.
-            '# "npm:@openai/codex" = "0.172.0"\n'           # Commented out: not configured.
-            "'npm:@github/copilot' = '1.0.117'\n")         # Single-quoted keys are valid TOML.
-        (config / 'mise.lock').write_text('')
+            '[tools] # pinned versions\n'
+            '# "npm:@openai/codex" = "0.172.0"\n'
+            "'npm:@github/copilot' = '1.0.117'\n")
         self.stub('mise')
-        self.stub('chezmoi')
-        self.stub('python3')
-        result = self.run_update('--only', 'ai')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('mise upgrade --bump npm:@github/copilot', self.calls())
-
-    def test_agy_still_updates_when_the_dotfiles_cannot_be_pulled(self):
-        self.mise_config(['npm:@openai/codex'])
-        self.bump_stubs(self.dotfiles_repo(behind=1), chezmoi_apply='exit 1')
-        self.stub('agy')
-        result = self.run_update('--only', 'ai')
-        self.assertEqual(result.returncode, 1)  # Still reported: Codex wasn't bumped.
-        self.assertIn('agy update', self.calls())
-        self.assertFalse(any(c.startswith('mise upgrade') for c in self.calls()))
-
-    def test_no_dotfiles_pull_without_ai_tools_to_bump(self):
-        self.mise_config(['node'])
-        self.bump_stubs(self.dotfiles_repo(behind=1))
         self.stub('agy')
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any(c.startswith('chezmoi apply') for c in self.calls()))
+        self.assertIn('Still pinned in ~/.config/mise/config.toml: npm:@github/copilot', result.stderr)
+        self.assertNotIn('npm:@openai/codex', result.stderr)
         self.assertIn('agy update', self.calls())
+        self.assertFalse(any(c.startswith('mise ') for c in self.calls()))
+
+    def test_ai_step_still_updates_agy_when_npm_fails_or_is_missing(self):
+        self.install_ai_npm_bins('codex')
+        self.stub('agy')
+        result = self.run_update('--only', 'ai')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('npm not found', result.stderr)
+        self.assertIn('agy update', self.calls())
+        self.assertIn('ai: FAILED', result.stdout)
+
+        self.log.unlink()
+        self.stub('npm', 'exit 1')
+        failed = self.run_update('--only', 'ai')
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn('agy update', self.calls())
+        self.assertIn('ai: FAILED', failed.stdout)
 
     def test_ai_step_skips_without_ai_tools(self):
         self.mise_config(['node'])
         self.stub('mise')
+        self.stub('npm')
         result = self.run_update('--only', 'ai')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(any('upgrade' in c for c in self.calls()))
+        self.assertEqual(self.calls(), [])
         self.assertIn('ai: skipped', result.stdout)
-
-    def test_ai_step_failure_is_reported(self):
-        self.mise_config(['npm:@openai/codex'])
-        self.stub('mise', '[[ $1 == upgrade ]] && exit 1; exit 0')
-        result = self.run_update('--only', 'ai')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('ai: FAILED', result.stdout)
 
     def test_report_without_bump_does_not_upgrade(self):
         self.stub('mise', '[[ $1 == outdated ]] && echo "node 24 26"; exit 0')

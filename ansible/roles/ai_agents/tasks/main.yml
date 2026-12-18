@@ -7,6 +7,8 @@
   tags:
     - ai_agents
     - antigravity
+    - codex
+    - copilot
 
 - name: Install Claude Code CLI from Anthropic APT repository
   tags:
@@ -95,3 +97,10 @@
   tags:
     - ai_agents
     - antigravity
+
+- name: Install rolling npm-based AI CLIs (Codex, GitHub Copilot)
+  ansible.builtin.import_tasks: npm_agents.yml
+  tags:
+    - ai_agents
+    - codex
+    - copilot

@@ -175,7 +175,7 @@ Use any of these names with `mise run role <name>`. Press Tab after `mise run ro
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |
 | `browsers` (`firefox`, `chrome`) | Firefox Developer Edition (Mozilla's APT repo) and privacy policies for it and Pop's Firefox (Strict tracking protection, no telemetry, uBlock Origin; change them with `firefox_policies` in `local.yml`), and Google Chrome |
 | `desktop_apps` (`fonts`, `vscode`, `kicad`, `flatpak`, `arduino`, `saleae`, `synology`, `hyper_backup`, `cosmic_swipe`, `pdf_thumbnailer`) | JetBrainsMono Nerd Font, VS Code, KiCad 10 with `kicad-python`, FreeCAD and OrcaSlicer (Flathub), Arduino IDE 2, Saleae Logic 2, Synology Drive, Hyper Backup Explorer, a `pdftoppm`-based PDF thumbnailer for COSMIC Files, and on COSMIC the cosmic-swipe four-finger gestures (with a touchpad-only udev rule, so no `input` group) |
-| `ai_agents` (`claudecode`, `antigravity`) | Claude Code and the Antigravity CLI (`agy`), with Antigravity set to ask before destructive git commands |
+| `ai_agents` (`claudecode`, `antigravity`, `codex`, `copilot`) | Rolling AI coding CLIs: Claude Code (APT), Antigravity CLI (`agy`, with destructive-git ask guardrails), and OpenAI Codex / GitHub Copilot (installed via `npm` into an isolated prefix once Node is available) |
 | `workstation` (`chezmoi`, `mise`, `neovim`, `tmux`) | Applies dotfile changes, installs missing Mise tools, sets up the Neovim Python provider and config, and installs tmux plugins |
 | `completions` | Shell completions for `codex`, `herdr`, `rustup` and `cargo` |
 | `stm32` | ST-LINK udev rules and STMicroelectronics tools (opt-in; see below) |
@@ -250,7 +250,7 @@ tests/                  Unit tests for the scripts
 docs/                   Guides and design notes: updating.md, v2-migration-plan.md, phase4-chezmoi-guide.md
 ```
 
-Runtimes and developer CLIs (`go`, `node`, `rust`, `uv`, `neovim`, `starship`, `ripgrep`, `fd`, `bat`, `fzf`, `zoxide`, `herdr`, `codex`, `copilot` and more) are deliberately **not** managed here. They live in your private dotfiles repo as `~/.config/mise/config.toml` and `mise.lock`. See [docs/phase4-chezmoi-guide.md](docs/phase4-chezmoi-guide.md) for how that repo is laid out.
+Runtimes and developer CLIs (`go`, `node`, `rust`, `uv`, `neovim`, `starship`, `ripgrep`, `fd`, `bat`, `fzf`, `zoxide`, `herdr` and more) are deliberately **not** managed here. They live in your private dotfiles repo as `~/.config/mise/config.toml` and `mise.lock`. See [docs/phase4-chezmoi-guide.md](docs/phase4-chezmoi-guide.md) for how that repo is laid out.
 
 ## Checking changes to this repo
 

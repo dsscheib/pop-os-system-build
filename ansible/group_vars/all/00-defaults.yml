@@ -168,6 +168,15 @@ stm32_tools:
   - cubeprog
   - sw4stm32
 
+# Rolling AI coding CLIs installed via npm into an isolated prefix (outside Mise lockfiles).
+# Installed once Node/npm is available (typically on the second apply, after `mise run auth`).
+ai_npm_prefix: "{{ workstation_home }}/.local/share/pop-workstation/ai-npm"
+ai_npm_packages:
+  - name: "@openai/codex"
+    bin: codex
+  - name: "@github/copilot"
+    bin: copilot
+
 # Herdr agent skill and integration targets
 herdr_skill_dirs:
   - "{{ workstation_home }}/.agents/skills"

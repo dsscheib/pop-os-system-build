@@ -520,7 +520,6 @@ install_uv
             'saleae',
             'synology',
             'hyper_backup_explorer',
-            'antigravity_cli',
             'arduino_ide',
             'cosmic_swipe',
             'vscode_key',
@@ -538,7 +537,6 @@ install_uv
             'saleae',
             'synology',
             'hyper_backup_explorer',
-            'antigravity_cli',
             'arduino_ide',
             'cosmic_swipe',
         }
