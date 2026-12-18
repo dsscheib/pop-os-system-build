@@ -21,7 +21,7 @@ Everything else updates itself or is covered below under [When something goes wr
 5. Wait for it to finish. Each step starts with a `==>` line, and a `==> Summary` at the end shows which steps were ok, skipped or failed. A failed step doesn't stop the later ones.
 6. Near the end, the `dotfiles` step may ask up to three questions. Answering `y` to each is the normal choice:
    - `Pull them now with chezmoi update?`: another machine pushed dotfiles changes. Pulling gets them.
-   - `Commit them?`: lists every file `update` saved to your dotfiles (AI memory files, your AI tool bumps, Mise lock files). Saying yes commits exactly those files. See [Save the dotfiles changes](#save-the-dotfiles-changes).
+   - `Commit them?`: lists every file `update` saved to your dotfiles (Mise lock files). Saying yes commits exactly those files. See [Save the dotfiles changes](#save-the-dotfiles-changes).
    - `Push these commits?`: lists every dotfiles commit that isn't on GitHub yet, including older ones, and the branch they go to. Saying yes sends them to your other machines.
 7. Read the end of the output:
    - **Firmware updates listed?** Install them when you're ready to reboot: `fwupdmgr update`.
@@ -41,7 +41,7 @@ It runs these steps in order:
 | `firmware` | Lists firmware updates. It never installs them. |
 | `nvim` | Updates Neovim plugins and `~/.config/nvim/lazy-lock.json` |
 | `tmux` | Updates tmux plugins |
-| `ai` | Keeps your AI tools current. Codex and Copilot are pinned in your dotfiles' Mise config, so it bumps them to the newest release (pulling newer dotfiles first) and saves the change to your dotfiles. Then it runs `agy update`. Claude Code is updated by the `apt` step. |
+| `ai` | Keeps your rolling AI CLIs current. Updates Codex and Copilot in `~/.local/share/pop-workstation/ai-npm` to `@latest` (without touching Mise or your dotfiles), then runs `agy update`. Claude Code is updated by the `apt` step. |
 | `mise` | Lists other dev tools that have newer versions. It changes nothing. |
 | `dotfiles` | Copies files this machine changed (AI memory files, Mise lock files) into your dotfiles, so applying your dotfiles later doesn't stop on them. Then it offers to pull, commit and push. |
 
@@ -70,7 +70,7 @@ New Claude projects aren't synced until you add them. The step lists any new pro
 
 ## Monthly: newer dev tools
 
-Your dev tools (uv, Node, Rust and the rest) are pinned in your dotfiles' Mise config. Codex and Copilot are pinned there too, but `update` already keeps them current, so you don't need to bump those here.
+Your dev tools (uv, Node, Rust and the rest) are pinned in your dotfiles' Mise config. AI coding CLIs roll separately via `update` (`ai` and `apt` steps), so they don't churn your dotfiles.
 
 ### Bump all of them
 
@@ -137,7 +137,7 @@ Mise reinstalls the previous versions. Push the revert (`chezmoi git -- push`) s
 
 ## Monthly: newer pinned downloads
 
-This repo pins the apps it downloads directly (Arduino IDE, Saleae Logic, the Nerd Font, the Antigravity CLI and others), plus a few tool versions. Bumping them is a code change to this repo, so it goes through a branch and a pull request.
+This repo pins the apps it downloads directly (Arduino IDE, Saleae Logic, the Nerd Font and others), plus a few tool versions. Bumping them is a code change to this repo, so it goes through a branch and a pull request.
 
 1. Start from an up-to-date `main` on a new branch:
 
@@ -217,7 +217,7 @@ This repo pins the apps it downloads directly (Arduino IDE, Saleae Logic, the Ne
 - See what changed: `agy changelog` (or `/changelog` inside `agy`)
 - Turn self-updates off: `export AGY_CLI_DISABLE_AUTO_UPDATE=true`
 
-The `antigravity_cli` pin in this repo only sets the version a freshly built machine starts with. `mise run apply` never rolls `agy` back: if the installed `agy` is already at or past the pin, `apply` leaves it alone and says so. To raise the starting version, run `mise run pins --bump antigravity_cli` and follow [Monthly: newer pinned downloads](#monthly-newer-pinned-downloads).
+`agy` is unpinned: on a fresh machine (or if the active binary is missing or broken), `mise run apply` fetches the latest release from Google's updater manifest and verifies its SHA-512. Once a working `agy` is installed, `apply` leaves it alone so `agy update` and its background auto-updater keep it current without ever rolling back.
 
 ## When something goes wrong
 

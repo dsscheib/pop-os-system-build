@@ -6,10 +6,11 @@
 set -euo pipefail
 
 ALL_STEPS=(apt flatpak firmware nvim tmux ai mise dotfiles)
-# AI coding CLIs pinned in the dotfiles' Mise config. They ship often and are meant
-# to be kept current, so the `ai` step bumps them on every run instead of waiting
-# for a monthly --bump-mise. Tools not in your Mise config are ignored.
-AI_MISE_TOOLS=("npm:@openai/codex" "npm:@github/copilot")
+# Rolling npm-based AI CLIs managed outside Mise lockfiles.
+AI_NPM_BINS=(codex copilot)
+AI_NPM_PACKAGES=("@openai/codex" "@github/copilot")
+# Legacy Mise keys that previously pinned these CLIs in the dotfiles.
+LEGACY_AI_MISE_TOOLS=("npm:@openai/codex" "npm:@github/copilot")
 # Plain bash, so this works without coreutils on PATH.
 if [[ ${BASH_SOURCE[0]} == */* ]]; then SCRIPT_DIR=${BASH_SOURCE[0]%/*}; else SCRIPT_DIR=.; fi
 SCRIPT_DIR=$(cd "$SCRIPT_DIR" && pwd)
@@ -29,9 +30,8 @@ Upgrades, in order:
   firmware  fwupdmgr get-updates (report only; apply with: fwupdmgr update)
   nvim      Lazy.nvim plugin sync (updates lazy-lock.json in ~/.config/nvim)
   tmux      TPM plugin update
-  ai        bump the AI CLIs pinned in your dotfiles' Mise config (Codex, Copilot) to their
-            newest releases, after pulling newer dotfiles; then `agy update` (Antigravity).
-            Claude Code updates with APT.
+  ai        update rolling AI CLIs: Codex and Copilot (in ~/.local/share/pop-workstation/ai-npm)
+            and `agy update` (Antigravity). Claude Code updates with APT.
   mise      mise outdated (report only; see --bump-mise)
   dotfiles  offers to sync newer dotfiles before copying changed Mise lockfiles into
             the checkout, then offers to commit and push the Mise changes.
@@ -209,44 +209,42 @@ mise_config_tools() {
   done < "$1"
 }
 
-# Print the AI tools (AI_MISE_TOOLS) that this Mise config pins.
-ai_tools_in() {
+# Print legacy AI tool keys still pinned in a Mise config (so we can warn the user).
+legacy_ai_tools_in() {
   local tool
   local -a configured=()
   mapfile -t configured < <(mise_config_tools "$1")
-  for tool in "${AI_MISE_TOOLS[@]}"; do
+  for tool in "${LEGACY_AI_MISE_TOOLS[@]}"; do
     [[ " ${configured[*]} " == *" $tool "* ]] && printf '%s\n' "$tool"
   done
 }
 
 step_ai() {
-  local config="$HOME/.config/mise/config.toml" rc=0 ran=0 failed=0
-  local -a tools=()
-  if command -v mise >/dev/null && [[ -f $config ]]; then
-    mapfile -t tools < <(ai_tools_in "$config")
+  local config="$HOME/.config/mise/config.toml"
+  local npm_prefix="$HOME/.local/share/pop-workstation/ai-npm"
+  local i ran=0 failed=0
+  local -a npm_pkgs=() legacy_mise=()
+  if [[ -f $config ]]; then
+    mapfile -t legacy_mise < <(legacy_ai_tools_in "$config")
+    if (( ${#legacy_mise[@]} > 0 )); then
+      log_warn "Still pinned in ~/.config/mise/config.toml: ${legacy_mise[*]}. Remove them from your dotfiles Mise config and run 'mise run role ai_agents' so they roll outside Mise."
+    fi
   fi
-  if (( ${#tools[@]} > 0 )); then
+  for (( i = 0; i < ${#AI_NPM_BINS[@]}; i++ )); do
+    if [[ -x "$npm_prefix/bin/${AI_NPM_BINS[$i]}" ]]; then
+      npm_pkgs+=("${AI_NPM_PACKAGES[$i]}@latest")
+    fi
+  done
+  if (( ${#npm_pkgs[@]} > 0 )); then
     ran=1
-    # Pull first, so two machines don't both commit the same bump; then read the
-    # list again, because the pull can change it.
-    if sync_dotfiles_before_bump; then
-      mapfile -t tools < <(ai_tools_in "$config")
-      if (( ${#tools[@]} > 0 )); then
-        if (cd "$HOME" && mise upgrade --bump "${tools[@]}"); then
-          # The dotfiles step offers to commit and push the result.
-          save_mise_to_dotfiles --no-hint || rc=$?
-          (( rc == 0 || rc == 3 )) || failed=1
-        else
-          failed=1
-        fi
-      fi
+    if command -v npm >/dev/null; then
+      npm install -g --prefix "$npm_prefix" --no-fund --no-audit "${npm_pkgs[@]}" || failed=1
     else
-      log_warn "Codex and Copilot weren't bumped, because your dotfiles couldn't be brought up to date first."
+      log_warn "npm not found; cannot update ${npm_pkgs[*]} in $npm_prefix."
       failed=1
     fi
   fi
   # Antigravity updates itself; this makes it current now rather than on its next run.
-  # It doesn't depend on the dotfiles, so a problem above doesn't stop it.
   if command -v agy >/dev/null; then
     ran=1
     agy update || failed=1

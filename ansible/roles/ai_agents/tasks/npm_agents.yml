@@ -1,0 +1,107 @@
+---
+# Imported by main.yml with the ai_agents, codex, and copilot tags.
+# Rolling npm-based AI CLIs live in an isolated prefix under ~/.local/share/pop-workstation
+# so they stay out of Mise's lockfiles and survive Node upgrades.
+- name: Locate npm for rolling AI CLIs
+  ansible.builtin.command:
+    argv:
+      - which
+      - npm
+  environment:
+    PATH: "{{ workstation_path }}"
+  register: ai_agents_npm_which
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  when: ai_npm_packages | length > 0
+
+- name: Manage rolling npm-based AI CLIs when npm is available
+  when:
+    - ai_npm_packages | length > 0
+    - (ai_agents_npm_which.rc | default(1)) == 0
+  block:
+    - name: Ensure isolated npm prefix directory for AI CLIs exists
+      ansible.builtin.file:
+        path: "{{ ai_npm_prefix }}"
+        state: directory
+        mode: "0755"
+
+    - name: Check whether rolling AI CLIs are installed in the npm prefix
+      ansible.builtin.stat:
+        path: "{{ ai_npm_prefix }}/bin/{{ item.bin }}"
+      loop: "{{ ai_npm_packages }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: ai_agents_npm_stats
+
+    - name: Collect missing rolling AI npm packages
+      ansible.builtin.set_fact:
+        ai_agents_npm_missing: >-
+          {{
+            ai_agents_npm_stats.results
+            | rejectattr('stat.exists')
+            | map(attribute='item')
+            | list
+          }}
+
+    - name: Install missing rolling AI CLIs via npm
+      ansible.builtin.command:
+        argv: >-
+          {{
+            [
+              ai_agents_npm_which.stdout | trim,
+              'install',
+              '-g',
+              '--prefix',
+              ai_npm_prefix,
+              '--no-fund',
+              '--no-audit',
+            ]
+            + (ai_agents_npm_missing | map(attribute='name') | map('regex_replace', '$', '@latest') | list)
+          }}
+      environment:
+        PATH: "{{ workstation_path }}"
+      changed_when: true
+      when:
+        - ai_agents_npm_missing | length > 0
+        - not ansible_check_mode
+
+    - name: Report missing rolling AI CLIs in check mode
+      ansible.builtin.debug:
+        msg: >-
+          Would install latest {{ ai_agents_npm_missing | map(attribute='name') | join(', ') }}
+          into {{ ai_npm_prefix }}
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - ai_agents_npm_missing | length > 0
+
+    - name: Install rolling AI CLI launchers in ~/.local/bin
+      ansible.builtin.copy:
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          case ":$PATH:" in
+            *":{{ workstation_home }}/.local/share/mise/shims:"*) ;;
+            *) export PATH="$PATH:{{ workstation_home }}/.local/share/mise/shims" ;;
+          esac
+          exec "{{ ai_npm_prefix }}/bin/{{ item.bin }}" "$@"
+        dest: "{{ workstation_local_bin }}/{{ item.bin }}"
+        mode: "0755"
+      loop: "{{ ai_npm_packages }}"
+      loop_control:
+        label: "{{ item.bin }}"
+      when: not ansible_check_mode or (workstation_local_bin is directory)
+
+    - name: Verify rolling AI CLI launchers
+      ansible.builtin.command:
+        argv:
+          - "{{ workstation_local_bin }}/{{ item.bin }}"
+          - --version
+      environment:
+        PATH: "{{ workstation_path }}"
+      loop: "{{ ai_npm_packages }}"
+      loop_control:
+        label: "{{ item.bin }}"
+      changed_when: false
+      when: not ansible_check_mode

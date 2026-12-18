@@ -124,9 +124,7 @@ zoxide = "latest"
 gdu = "latest"
 "github:herdrdev/herdr" = "0.9.5"
 
-# Language-ecosystem CLIs
-"npm:@openai/codex" = "0.162.1"
-"npm:@github/copilot" = "1.0.97"
+# Language-ecosystem CLIs (Codex and GitHub Copilot roll outside Mise via the `ai_agents` role)
 "npm:neovim" = "5.5.0"
 "npm:tree-sitter-cli" = "0.27.1"
 "go:github.com/yamnikov-oleg/nasmfmt" = "v0.0.0-20230907082239-e010ffea9224"

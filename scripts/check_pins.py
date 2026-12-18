@@ -32,9 +32,6 @@ REQUIREMENTS = 'ansible/requirements.yml'
 BOOTSTRAP = 'bootstrap.sh'
 # Files that repeat a bootstrap PyPI pin as `package==version`.
 PYPI_PIN_MIRRORS = ('.github/workflows/check.yml',)
-ANTIGRAVITY_MANIFEST_URL = (
-    'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json'
-)
 USER_AGENT = 'pop-os-system-build-pin-check'
 TIMEOUT = 30
 
@@ -59,7 +56,6 @@ PINS = [
         ('synology', 'SynologyDriveClient', r'/Ubuntu/Installer/[^"]*x86_64\.deb$')),
     Pin('hyper_backup_explorer', 'download', 'hyper_backup_explorer',
         ('synology', 'HyperBackupExplorer', r'/Linux/x86_64/[^"]*\.tar\.bz2$')),
-    Pin('antigravity_cli', 'download', 'antigravity_cli', ('antigravity',)),
     Pin('arduino_ide', 'download', 'arduino_ide',
         ('github', 'arduino/arduino-ide', r'_Linux_64bit\.zip$')),
     Pin('cosmic_swipe', 'download', 'cosmic_swipe',
@@ -199,19 +195,6 @@ def lookup_synology(product, asset_pattern):
     return {'version': version, 'url': links[0]}
 
 
-def lookup_antigravity():
-    data = http_json(ANTIGRAVITY_MANIFEST_URL)
-    for field_name in ('version', 'url', 'sha512'):
-        if not data.get(field_name):
-            raise RuntimeError(f'Antigravity manifest missing {field_name}')
-    return {
-        'version': str(data['version']).strip(),
-        'url': str(data['url']).strip(),
-        'digest': str(data['sha512']).strip().lower(),
-        'digest_algo': 'sha512',
-    }
-
-
 def lookup_pypi(package):
     return {'version': http_json(f'https://pypi.org/pypi/{package}/json')['info']['version']}
 
@@ -254,7 +237,7 @@ def lookup_kicad(current):
 
 LOOKUPS = {
     'github': lookup_github, 'saleae': lookup_saleae, 'synology': lookup_synology,
-    'antigravity': lookup_antigravity, 'pypi': lookup_pypi, 'galaxy': lookup_galaxy,
+    'pypi': lookup_pypi, 'galaxy': lookup_galaxy,
     'commit': lookup_commit, 'llvm': lookup_llvm, 'kicad': lookup_kicad,
 }
 
