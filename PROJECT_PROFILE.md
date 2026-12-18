@@ -29,7 +29,7 @@ Agents must not write product code while placeholders remain in this section (ab
 | Create commits | Per work item on a task branch (never on `main`) — Adopted 2026-11-24 by Daniel Scheib |
 | Branch naming; work on default branch allowed? | Adopted 2026-11-24 by Daniel Scheib — inferred from `git log`: short kebab-case topic branches (e.g. `install-cppcheck`, `v2-migration`) merged by pull request; no direct work on `main`. |
 | Commit message format and attribution | Adopted 2026-11-24 by Daniel Scheib — inferred from recent `git log`: Conventional Commits, `type(scope): summary` (e.g. `fix(ansible): ...`); agent commits end with a `Co-Authored-By:` trailer. |
-| Push, open pull requests, merge | When asked; agents never merge pull requests — Adopted 2026-11-24 by Daniel Scheib |
+| Push, open pull requests, merge | When asked; agents never merge pull requests unless asked — Adopted 2026-12-17 by Daniel Scheib |
 | Deploy, publish, send messages, change shared data, flash/power hardware | Never without explicit per-operation authorization |
 | Source for release builds and deployments | Committed revisions only; never a dirty working tree |
 
