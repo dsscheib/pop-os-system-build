@@ -411,6 +411,64 @@ class SyncStatusTests(unittest.TestCase):
         self.assertEqual(result.returncode, sync_status.PULL_DEFERRED, result.stderr)
         self.assertFalse((mine / 'theirs').exists())
 
+    def test_apply_dotfiles_explains_conflicts_when_apply_fails(self):
+        home = self.root / 'home'
+        home.mkdir(parents=True, exist_ok=True)
+        bashrc = home / '.bashrc'
+        bashrc.write_text('# local\n')
+        bashrc.chmod(0o644)
+        status_out = 'DA .config/mise/locks/npm-old/1.0.0/aube-lock.yaml\nMM .bashrc\n'
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:2] == ['chezmoi', 'apply']:
+                return subprocess.CompletedProcess(cmd, 1, '', '')
+            if cmd[:2] == ['chezmoi', 'status']:
+                return subprocess.CompletedProcess(cmd, 0, status_out, '')
+            if cmd[:2] == ['chezmoi', 'source-path']:
+                name = 'private_aube-lock.yaml' if 'aube-lock.yaml' in cmd[2] else 'dot_bashrc'
+                return subprocess.CompletedProcess(cmd, 0, f'/src/{name}\n', '')
+            if cmd[:2] == ['chezmoi', 'diff']:
+                return subprocess.CompletedProcess(cmd, 0, '-# local\n+# upstream\n', '')
+            raise AssertionError(f'Unexpected command: {cmd}')
+
+        err = io.StringIO()
+        with mock.patch.object(sync_status.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.object(sync_status.chezmoi_conflicts.subprocess, 'run', side_effect=fake_run), \
+                redirect_stderr(err):
+            ok = sync_status.apply_dotfiles()
+        self.assertFalse(ok)
+        output = err.getvalue()
+        self.assertIn('~/.config/mise/locks/npm-old/1.0.0/aube-lock.yaml', output)
+        self.assertIn('A private file, so not shown here', output)
+        self.assertIn('~/.bashrc', output)
+        self.assertIn('chezmoi apply --force ~/.bashrc', output)
+
+    def test_apply_dotfiles_succeeds_without_running_status_and_handles_non_conflict_failure(self):
+        calls = []
+
+        def ok_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        with mock.patch.object(sync_status.subprocess, 'run', side_effect=ok_run):
+            self.assertTrue(sync_status.apply_dotfiles())
+        self.assertEqual(calls, [['chezmoi', 'apply', '--no-tty', '--error-on-conflict']])
+
+        def script_fail_run(cmd, **kwargs):
+            if cmd[:2] == ['chezmoi', 'apply']:
+                return subprocess.CompletedProcess(cmd, 1, '', '')
+            if cmd[:2] == ['chezmoi', 'status']:
+                return subprocess.CompletedProcess(cmd, 0, ' M .bashrc\n R mise-install.sh\n', '')
+            raise AssertionError(f'Unexpected command: {cmd}')
+
+        err = io.StringIO()
+        with mock.patch.object(sync_status.subprocess, 'run', side_effect=script_fail_run), \
+                redirect_stderr(err):
+            self.assertFalse(sync_status.apply_dotfiles())
+        self.assertEqual(err.getvalue(), '')
+
 
 if __name__ == '__main__':
     unittest.main()
