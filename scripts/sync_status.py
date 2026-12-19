@@ -19,6 +19,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chezmoi_capture  # noqa: E402
+import chezmoi_conflicts  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 FETCH_TIMEOUT = 30
@@ -209,9 +210,21 @@ def dotfiles_source(strict=False):
     return source if (source / '.git').exists() else None
 
 
+def report_apply_conflicts():
+    """Explain any Chezmoi conflicts to stderr so the user sees what stopped apply."""
+    status = subprocess.run(['chezmoi', 'status'], text=True, capture_output=True, check=False)
+    if status.returncode != 0 or not status.stdout.strip():
+        return
+    paths = chezmoi_conflicts.prompting(chezmoi_conflicts.conflicts(status.stdout))
+    if paths:
+        print(chezmoi_conflicts.explain(paths), file=sys.stderr)
+
+
 def apply_dotfiles():
-    return subprocess.run(['chezmoi', 'apply', '--no-tty', '--error-on-conflict'],
-                          check=False).returncode == 0
+    if subprocess.run(['chezmoi', 'apply', '--no-tty', '--error-on-conflict'], check=False).returncode == 0:
+        return True
+    report_apply_conflicts()
+    return False
 
 
 def run_step(path, *args):

@@ -44,6 +44,84 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(capture.main([]), 1)
         self.assertIn('chezmoi status failed: boom', err.getvalue())
 
+    def test_referenced_mise_locks_parses_paths_and_ignores_unsafe_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.assertIsNone(capture.referenced_mise_locks(home))
+            lockfile = home / '.config/mise/mise.lock'
+            lockfile.parent.mkdir(parents=True)
+            lockfile.write_text(
+                'lockfile_version = 4\n'
+                '[[tools."npm:neovim"]]\n'
+                'version = "5.5.0"\n'
+                'aube = { path = "locks/npm-neovim/5.5.0", digest = "sha256:aaa" }\n'
+                '[[tools."pipx:django"]]\n'
+                'version = "6.1.4"\n'
+                'uv = { path = "locks/pipx-django/6.1.4", digest = "sha256:bbb" }\n'
+                '[[tools.bad]]\n'
+                'a = { path = "/etc/passwd" }\n'
+                'b = { path = "locks/../secret" }\n'
+                'c = { path = "locks" }\n'
+                'd = { path = "other/dir" }\n'
+            )
+            self.assertEqual(
+                capture.referenced_mise_locks(home),
+                {
+                    home / '.config/mise/locks/npm-neovim/5.5.0',
+                    home / '.config/mise/locks/pipx-django/6.1.4',
+                },
+            )
+
+    def test_filter_unmanaged_mise_locks_drops_orphans_and_narrows_parent_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            locks = home / '.config/mise/locks'
+            for rel in (
+                'npm-old-tool/1.0.0/package.json',
+                'npm-neovim/5.4.0/package.json',
+                'npm-neovim/5.6.0/package.json',
+                'npm-new-tool/0.9.0/package.json',
+                'npm-new-tool/1.0.0/package.json',
+                'npm-neovim/5.5.0/extra.json',
+            ):
+                p = locks / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('{}\n')
+            referenced = {
+                locks / 'npm-neovim/5.5.0',
+                locks / 'npm-neovim/5.6.0',
+                locks / 'npm-new-tool/1.0.0',
+            }
+            unmanaged = [
+                str(locks / 'npm-old-tool'),
+                str(locks / 'npm-neovim/5.4.0'),
+                str(locks / 'npm-neovim/5.6.0'),
+                str(locks / 'npm-new-tool'),
+                str(locks / 'npm-neovim/5.5.0/extra.json'),
+            ]
+            self.assertEqual(
+                capture.filter_unmanaged_mise_locks(unmanaged, referenced),
+                [
+                    str(locks / 'npm-neovim/5.6.0'),
+                    str(locks / 'npm-new-tool/1.0.0'),
+                    str(locks / 'npm-neovim/5.5.0/extra.json'),
+                ],
+            )
+            self.assertEqual(capture.filter_unmanaged_mise_locks(unmanaged, set()), [])
+
+    def test_invalid_mise_lock_is_reported_and_returns_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            lockfile = home / '.config/mise/mise.lock'
+            lockfile.parent.mkdir(parents=True)
+            lockfile.write_text('not valid toml = [[\n')
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, {'HOME': str(home)}), \
+                    mock.patch.object(capture, 'plan', side_effect=lambda h: capture.referenced_mise_locks(h)), \
+                    contextlib.redirect_stderr(err):
+                self.assertEqual(capture.main([]), 1)
+            self.assertIn('Failed to parse ~/.config/mise/mise.lock', err.getvalue())
+
 
 # CI installs chezmoi, so a skip there means these tests silently stopped running.
 @unittest.skipUnless(CHEZMOI or os.environ.get('CI') == 'true', 'Requires chezmoi')
@@ -182,6 +260,32 @@ class CaptureTests(unittest.TestCase):
         self.write('.config/mise/locks/npm-tool/2.0.0/package.json', '{"v": 2}\n')
         self.assertEqual(self.run_capture(), '')
         self.assertNotIn('.config/mise/locks', self.chezmoi('managed'))
+
+    def test_orphaned_mise_locks_not_in_mise_lock_are_not_recaptured(self):
+        # Simulates a second machine after another machine removed npm-removed and
+        # upgraded npm-new to 2.0.0: leftover lock folders on disk must not be re-added.
+        self.write(
+            '.config/mise/mise.lock',
+            'lockfile_version = 4\n'
+            '[[tools."npm:tool"]]\n'
+            'version = "1.0.0"\n'
+            'aube = { path = "locks/npm-tool/1.0.0" }\n'
+            '[[tools."npm:new"]]\n'
+            'version = "2.0.0"\n'
+            'aube = { path = "locks/npm-new/2.0.0" }\n',
+        )
+        self.write('.config/mise/locks/npm-removed/1.0.0/package.json', '{"old": true}\n')
+        self.write('.config/mise/locks/npm-new/1.0.0/package.json', '{"stale": true}\n')
+        self.write('.config/mise/locks/npm-new/2.0.0/package.json', '{"current": true}\n')
+
+        out = self.run_capture()
+        self.assertIn('Captured: ~/.config/mise/locks/npm-new/2.0.0', out)
+        self.assertNotIn('npm-removed', out)
+        self.assertNotIn('npm-new/1.0.0', out)
+        managed = self.chezmoi('managed')
+        self.assertIn('.config/mise/locks/npm-new/2.0.0/package.json', managed)
+        self.assertNotIn('npm-removed', managed)
+        self.assertNotIn('npm-new/1.0.0', managed)
 
 
 if __name__ == '__main__':

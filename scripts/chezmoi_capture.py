@@ -17,6 +17,7 @@ import shlex
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 
 # (managed anchor, captured roots under it), relative to $HOME.
 AREAS = (
@@ -49,6 +50,58 @@ def has_files(path):
     return path.is_file() or (path.is_dir() and any(p.is_file() for p in path.rglob('*')))
 
 
+def _iter_lock_paths(obj):
+    if isinstance(obj, dict):
+        path = obj.get('path')
+        if isinstance(path, str):
+            yield path
+        for value in obj.values():
+            yield from _iter_lock_paths(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _iter_lock_paths(item)
+
+
+def referenced_mise_locks(home):
+    """Absolute paths under ~/.config/mise/locks/ referenced by ~/.config/mise/mise.lock.
+
+    Returns None when mise.lock does not exist so callers fall back to capturing all locks.
+    """
+    home = Path(home)
+    lockfile = home / '.config/mise/mise.lock'
+    if not lockfile.is_file():
+        return None
+    data = tomllib.loads(lockfile.read_text(encoding='utf-8'))
+    refs = set()
+    for raw in _iter_lock_paths(data.get('tools', {})):
+        rel = Path(raw)
+        if rel.is_absolute() or '..' in rel.parts or len(rel.parts) < 2 or rel.parts[0] != 'locks':
+            continue
+        refs.add(home / '.config/mise' / rel)
+    return refs
+
+
+def filter_unmanaged_mise_locks(unmanaged_paths, referenced):
+    """Keep only unmanaged Mise lock paths referenced by mise.lock.
+
+    Prevents another machine's leftover lock folders (for tools removed or upgraded
+    elsewhere) from being re-added to the dotfiles as zombie files.
+    """
+    if referenced is None:
+        return [p for p in unmanaged_paths if has_files(p)]
+    kept = []
+    for raw in unmanaged_paths:
+        cand = Path(raw)
+        if any(cand == ref or cand.is_relative_to(ref) for ref in referenced):
+            if has_files(cand):
+                kept.append(str(cand))
+        else:
+            for ref in sorted(referenced):
+                if ref.is_relative_to(cand) and has_files(ref):
+                    kept.append(str(ref))
+    return kept
+
+
 def plan(home):
     """Return (paths to add, paths to forget, untracked roots with files, managed anchors)."""
     home = Path(home)
@@ -77,7 +130,12 @@ def plan(home):
                 untracked.append(str(path))
         if roots:
             unmanaged = chezmoi('unmanaged', '--path-style', 'absolute', *roots).stdout
-            add.extend(line for line in unmanaged.splitlines() if line and has_files(line))
+            candidates = [line for line in unmanaged.splitlines() if line]
+            if anchor == '.config/mise/locks':
+                candidates = filter_unmanaged_mise_locks(candidates, referenced_mise_locks(home))
+            else:
+                candidates = [p for p in candidates if has_files(p)]
+            add.extend(candidates)
     return outermost(add), outermost(forget), untracked, anchors
 
 
@@ -221,6 +279,9 @@ def main(argv=None):
                 hint = commit_hint(anchors)
     except subprocess.CalledProcessError as error:
         print(f'chezmoi {" ".join(error.cmd[2:3])} failed: {error.stderr.strip()}', file=sys.stderr)
+        return 1
+    except tomllib.TOMLDecodeError as error:
+        print(f'Failed to parse ~/.config/mise/mise.lock: {error}', file=sys.stderr)
         return 1
     verb = 'Would capture' if args.dry_run else 'Captured'
     for path in add:
