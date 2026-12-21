@@ -196,6 +196,8 @@ herdr_agent_integrations:
 # Snapper runs by default (requires @ / @snapshots Btrfs layout); hibernation is opt-in (laptops)
 enable_snapper: true
 enable_hibernation: false
+# How long a battery suspend lasts before hibernating (systemd timespan, e.g. "1h", "30min"; "" for low-battery only).
+hibernation_delay: "1h"
 
 # Rootless Podman search registry
 podman_search_registries:

@@ -23,6 +23,16 @@ from st_assets import atomic_text
 
 GIB = 1024 ** 3
 SWAP = '/swap/hibernate.swap'
+DEFAULT_HIBERNATE_DELAY = '1h'
+HIBERNATE_ON_AC_MIN_SYSTEMD = 257
+_TIMESPAN_UNITS = {
+    'us': 1e-6, 'usec': 1e-6, 'ms': 1e-3, 'msec': 1e-3,
+    '': 1, 's': 1, 'sec': 1, 'second': 1, 'seconds': 1,
+    'm': 60, 'min': 60, 'minute': 60, 'minutes': 60,
+    'h': 3600, 'hr': 3600, 'hour': 3600, 'hours': 3600,
+    'd': 86400, 'day': 86400, 'days': 86400,
+    'w': 604800, 'week': 604800, 'weeks': 604800,
+}
 INITRAMFS_TOOLS_RESUME = '/usr/share/initramfs-tools/scripts/local-premount/resume'
 INITRAMFS_TOOLS_CONF = '/etc/initramfs-tools/conf.d/resume'
 # mkinitramfs sources every file in conf.d, not just *.conf, so a backup kept
@@ -65,14 +75,23 @@ polkit.addRule(function(action, subject) {
 });
 '''
 # COSMIC's idle timer and its Suspend menu item run a plain `systemctl suspend`,
-# which never hibernates, so a laptop left open on battery drained it while
-# suspended. This drop-in makes every suspend on battery suspend-then-hibernate.
-# On AC it stays a plain suspend; systemd-ac-power is the same check logind
-# uses to choose HandleLidSwitchExternalPower=.
+# which never hibernates. On systemd >= 257 (with HibernateOnACPower=no and a
+# HibernateDelaySec=), every suspend uses suspend-then-hibernate so closing the
+# lid on AC and unplugging later still hibernates after the delay. On older
+# systemd (< 257) or without a fixed delay, fall back to checking AC power when
+# suspend begins so AC suspends don't hibernate unexpectedly.
 SUSPEND_DROPIN = '/etc/systemd/system/systemd-suspend.service.d/90-pop-battery-hibernate.conf'
 SUSPEND_DROPIN_TEXT = '''\
 # Installed by pop-os-system-build (scripts/configure_hibernation.py).
-# On battery, suspend then hibernate when the battery runs low; on AC, only suspend.
+# Every suspend uses suspend-then-hibernate; with HibernateOnACPower=no, it stays
+# suspended on AC and starts HibernateDelaySec= once AC is unplugged.
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-sleep suspend-then-hibernate
+'''
+SUSPEND_DROPIN_LEGACY_TEXT = '''\
+# Installed by pop-os-system-build (scripts/configure_hibernation.py).
+# On battery, suspend then hibernate; on AC, only suspend.
 [Service]
 ExecStart=
 ExecStart=/bin/sh -c 'if /usr/bin/systemd-ac-power; then exec /usr/lib/systemd/systemd-sleep suspend; else exec /usr/lib/systemd/systemd-sleep suspend-then-hibernate; fi'
@@ -133,18 +152,34 @@ def parse_timespan(text):
     return total if total > 0 else None
 
 
-def hibernate_delay(run=subprocess.run):
-    """The effective HibernateDelaySec= in seconds, or None when unset."""
+def sleep_settings(run=subprocess.run):
+    """Return (HibernateDelaySec in seconds or None, HibernateOnACPower bool)."""
     text = run(['systemd-analyze', 'cat-config', 'systemd/sleep.conf'],
                check=True, text=True, capture_output=True, timeout=10).stdout
-    section, value = '', None
+    section, delay_raw, on_ac = '', None, True
     for line in text.splitlines():
         line = line.strip()
         if line.startswith('[') and line.endswith(']'):
             section = line
         elif section == '[Sleep]' and line.startswith('HibernateDelaySec='):
-            value = line.split('=', 1)[1]
-    return parse_timespan(value) if value else None
+            delay_raw = line.split('=', 1)[1]
+        elif section == '[Sleep]' and line.startswith('HibernateOnACPower='):
+            val = line.split('=', 1)[1].strip().lower()
+            if val in ('no', 'false', '0', 'off'):
+                on_ac = False
+            elif val in ('yes', 'true', '1', 'on', ''):
+                on_ac = True
+    return (parse_timespan(delay_raw) if delay_raw else None), on_ac
+
+
+def hibernate_delay(run=subprocess.run):
+    """The effective HibernateDelaySec= in seconds, or None when unset."""
+    return sleep_settings(run)[0]
+
+
+def on_ac_power(run=subprocess.run):
+    """Whether the system is currently connected to AC power."""
+    return run(['/usr/bin/systemd-ac-power'], check=False, timeout=10).returncode == 0
 
 
 def read_state():
@@ -181,15 +216,22 @@ def main(argv, env, clock=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
     state = read_state()
     if argv[1] == 'pre':
         # systemd sets its deadline once per run, just before the first
-        # suspend; keep that first record when it re-suspends to measure battery.
+        # suspend on battery; keep that record when it re-suspends to measure battery.
         if state and state[0] == invocation:
             return 0
-        delay = hibernate_delay(run)
+        delay, hibernate_on_ac = sleep_settings(run)
         if delay is None:
             log('HibernateDelaySec= is unset or unreadable (hibernating on low battery); not watching this run')
             return 0
+        if not hibernate_on_ac and on_ac_power(run):
+            log('on AC power with HibernateOnACPower=no; deferring deadline until on battery')
+            return 0
         write_state(invocation, clock() + delay)
     elif argv[1] == 'post' and state and state[0] == invocation:
+        _, hibernate_on_ac = sleep_settings(run)
+        if not hibernate_on_ac and on_ac_power(run):
+            log('on AC power with HibernateOnACPower=no; not waiting')
+            return 0
         remaining = state[1] - clock()
         if -MARGIN < remaining <= EARLY:
             log(f'{remaining:.2f} s to the hibernate deadline at wake; '
@@ -207,6 +249,23 @@ if __name__ == '__main__':
         log(f'skipped: {error}')
         sys.exit(0)
 '''
+
+
+def validate_delay(text):
+    """Validate a systemd timespan for HibernateDelaySec=, or '' to disable it."""
+    text = (text or '').strip()
+    if not text:
+        return ''
+    if not re.fullmatch(r'(?:\d+(?:\.\d+)?\s*[a-z]*\s*)+', text):
+        raise ValueError(f'Invalid HibernateDelaySec timespan: {text!r}')
+    total = 0.0
+    for number, unit in re.findall(r'(\d+(?:\.\d+)?)\s*([a-z]*)', text):
+        if unit not in _TIMESPAN_UNITS:
+            raise ValueError(f'Invalid HibernateDelaySec unit {unit!r} in {text!r}')
+        total += float(number) * _TIMESPAN_UNITS[unit]
+    if total <= 0:
+        raise ValueError(f'HibernateDelaySec must be positive: {text!r}')
+    return text
 
 
 def swap_size(meminfo):
@@ -257,9 +316,18 @@ def swap_fstab(text, uuid):
 
 
 class Hibernation:
-    def __init__(self, root=Path('/')):
+    def __init__(self, root=Path('/'), delay=DEFAULT_HIBERNATE_DELAY):
         # A fixture root is for unit tests only; the CLI always uses the real OS.
         self.root = Path(root)
+        self.delay = validate_delay(delay)
+
+    def systemd_version(self):
+        """Return the installed systemd major version (e.g. 255 on 24.04, 259 on 26.04)."""
+        out = self.run('systemctl', '--version')
+        match = re.search(r'^systemd\s+(\d+)', out, re.MULTILINE)
+        if not match:
+            raise ValueError(f'Cannot determine systemd version from systemctl --version: {out!r}')
+        return int(match[1])
 
     def path(self, name):
         return self.root / name.lstrip('/')
@@ -527,14 +595,24 @@ class Hibernation:
                 self.mark_rebuild_pending()
             self.move_sourced_backups()
             resume_changed = self.write(INITRAMFS_TOOLS_CONF, f'RESUME=UUID={self.uuid}\n', boot=True)
-        # Suspend on battery uses suspend-then-hibernate. With no HibernateDelaySec=,
-        # systemd hibernates only when the battery nears 5%: suspend costs about 1%
-        # an hour, and some firmware (System76 Lemur Pro) changes its memory map
-        # between boots, so the kernel can reject the image and boot fresh. If
-        # hibernation fails, the machine stays suspended instead of staying awake.
+        # Configure suspend-then-hibernate. On systemd >= 257 with a fixed delay,
+        # HibernateOnACPower=no pauses the countdown on AC and starts it as soon as
+        # AC is unplugged, so closing the lid while plugged in and packing the laptop
+        # later still hibernates. Older systemd (< 257) doesn't support HibernateOnACPower=,
+        # so it keeps plain suspend on AC to avoid hibernating while plugged in.
+        use_ac_s2h = bool(self.delay) and self.systemd_version() >= HIBERNATE_ON_AC_MIN_SYSTEMD
+        sleep_lines = [
+            '[Sleep]',
+            'AllowHibernation=yes',
+            'AllowSuspendThenHibernate=yes',
+            'HibernateMode=platform shutdown',
+        ]
+        if self.delay:
+            sleep_lines.append(f'HibernateDelaySec={self.delay}')
+        if use_ac_s2h:
+            sleep_lines.append('HibernateOnACPower=no')
         sleep_changed = self.write('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf',
-                                   '[Sleep]\nAllowHibernation=yes\nAllowSuspendThenHibernate=yes\n'
-                                   'HibernateMode=platform shutdown\n')
+                                   '\n'.join(sleep_lines) + '\n')
         sleep = self.run('systemd-analyze', 'cat-config', 'systemd/sleep.conf')
         section, settings = '', {}
         for line in sleep.splitlines():
@@ -568,10 +646,13 @@ class Hibernation:
             boot_changed = False
         # Install lid policy only after validating the persistent resume setup.
         # Reboot applies it without restarting logind in the desktop session.
+        external_power_action = 'suspend-then-hibernate' if use_ac_s2h else 'suspend'
         lid_changed = self.write('/etc/systemd/logind.conf.d/90-lid-close.conf',
                                  '[Login]\nHandleLidSwitch=suspend-then-hibernate\n'
-                                 'HandleLidSwitchExternalPower=suspend\nHandleLidSwitchDocked=ignore\n')
-        suspend_changed = self.write(SUSPEND_DROPIN, SUSPEND_DROPIN_TEXT)
+                                 f'HandleLidSwitchExternalPower={external_power_action}\n'
+                                 'HandleLidSwitchDocked=ignore\n')
+        suspend_text = SUSPEND_DROPIN_TEXT if use_ac_s2h else SUSPEND_DROPIN_LEGACY_TEXT
+        suspend_changed = self.write(SUSPEND_DROPIN, suspend_text)
         # polkitd watches its rules directories, so the rule applies immediately.
         polkit_changed = self.write(POLKIT_RULE, POLKIT_RULE_TEXT)
         if fstab_changed or sleep_changed or lid_changed or suspend_changed:
@@ -582,8 +663,16 @@ class Hibernation:
         if changed:
             print(f'Hibernation configured: {SWAP} ({swap.stat().st_size // GIB} GiB).')
             print('Reboot to load the new resume settings, then test: systemctl hibernate')
-            print('After reboot, any suspend on battery (lid, idle timer or menu) hibernates when the '
-                  'battery runs low; on AC it only suspends, and a docked lid is ignored.')
+            if use_ac_s2h:
+                print(f'After reboot, any suspend (lid, idle timer or menu) stays suspended on AC and '
+                      f'hibernates after {self.delay} on battery (even if unplugged while suspended); '
+                      'a docked lid is ignored.')
+            elif self.delay:
+                print(f'After reboot, any suspend on battery (lid, idle timer or menu) hibernates after '
+                      f'{self.delay}; on AC it only suspends, and a docked lid is ignored.')
+            else:
+                print('After reboot, any suspend on battery (lid, idle timer or menu) hibernates when the '
+                      'battery runs low; on AC it only suspends, and a docked lid is ignored.')
             print('A successful hibernate/resume cycle is required to verify hardware and driver support.')
         else:
             print(f'Hibernation already configured: {SWAP} ({swap.stat().st_size // GIB} GiB).')
@@ -593,13 +682,15 @@ class Hibernation:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Run preflight without changing the system')
+    parser.add_argument('--delay', default=DEFAULT_HIBERNATE_DELAY,
+                        help='HibernateDelaySec= timespan (e.g. 1h, 30min), or empty for low-battery only')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run with sudo from the installed OS')
     try:
         with open('/run/pop-btrfs-hibernation.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            setup = Hibernation()
+            setup = Hibernation(delay=args.delay)
             if args.check:
                 setup.preflight()
             else:

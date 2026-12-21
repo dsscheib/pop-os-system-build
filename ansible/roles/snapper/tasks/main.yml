@@ -5,6 +5,8 @@
     argv:
       - python3
       - "{{ repo_root }}/scripts/configure_hibernation.py"
+      - --delay
+      - "{{ hibernation_delay }}"
       - --check
   changed_when: false
   check_mode: false
@@ -114,6 +116,8 @@
     argv:
       - python3
       - "{{ repo_root }}/scripts/configure_hibernation.py"
+      - --delay
+      - "{{ hibernation_delay }}"
   register: snapper_hibernation_result
   changed_when: "'Hibernation configured:' in snapper_hibernation_result.stdout"
   become: true

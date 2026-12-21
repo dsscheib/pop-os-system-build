@@ -18,8 +18,8 @@ GIB = hibernation.GIB
 
 
 class Fixture(hibernation.Hibernation):
-    def __init__(self, root):
-        super().__init__(root)
+    def __init__(self, root, delay=hibernation.DEFAULT_HIBERNATE_DELAY):
+        super().__init__(root, delay=delay)
         self.calls = []
         self.active = False
         self.offset = '123456'
@@ -28,6 +28,7 @@ class Fixture(hibernation.Hibernation):
         self.subvolume = '/@'
         self.devices = '1'
         self.version = 'v6.6.3'
+        self.systemd_ver = 259
         self.units = 'loaded'
         self.swap_type = 'swap'
         self.mount_uuid = 'aaaa-bbbb'
@@ -82,6 +83,8 @@ class Fixture(hibernation.Hibernation):
             return ''
         if args[0] == 'systemctl' and args[1] == 'show':
             return self.units
+        if args[:2] == ('systemctl', '--version'):
+            return f'systemd {self.systemd_ver} ({self.systemd_ver}.0-test)\n'
         if args[0] == 'systemd-analyze':
             text = self.read('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf')
             return (text + ('AllowHibernation=no\n' if self.sleep_override else '')
@@ -171,10 +174,10 @@ class HibernationTests(unittest.TestCase):
         sleep_conf = self.setup.read('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf')
         self.assertIn('AllowHibernation=yes', sleep_conf)
         self.assertIn('AllowSuspendThenHibernate=yes', sleep_conf)
-        # No fixed delay: systemd hibernates only when the battery runs low.
-        self.assertNotIn('HibernateDelaySec', sleep_conf)
+        self.assertIn('HibernateDelaySec=1h', sleep_conf)
+        self.assertIn('HibernateOnACPower=no', sleep_conf)
         self.assertEqual(lid.read_text(), '[Login]\nHandleLidSwitch=suspend-then-hibernate\n'
-                         'HandleLidSwitchExternalPower=suspend\nHandleLidSwitchDocked=ignore\n')
+                         'HandleLidSwitchExternalPower=suspend-then-hibernate\nHandleLidSwitchDocked=ignore\n')
         lid_backup = lid.with_name(lid.name + '.pre-hibernation')
         self.assertEqual(lid_backup.read_text(), '[Login]\nHandleLidSwitch=suspend\n')
         # Ubuntu's polkit rule disables hibernation; ours must be installed and sort first.
@@ -538,6 +541,33 @@ class HibernationTests(unittest.TestCase):
         self.assertEqual(hibernation.resume_options(config, 'aaaa', '42'),
                          ['quiet', 'acpi_osi="Windows 2022"', 'resume=UUID=aaaa', 'resume_offset=42'])
 
+    def test_older_systemd_omits_hibernate_on_ac_power_and_keeps_ac_suspend(self):
+        self.setup.systemd_ver = 255
+        self.assertTrue(self.setup.configure())
+        sleep_conf = self.setup.read('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf')
+        self.assertIn('HibernateDelaySec=1h', sleep_conf)
+        self.assertNotIn('HibernateOnACPower', sleep_conf)
+        self.assertIn('HandleLidSwitchExternalPower=suspend\n',
+                      self.setup.read('/etc/systemd/logind.conf.d/90-lid-close.conf'))
+        self.assertEqual(self.setup.read(hibernation.SUSPEND_DROPIN), hibernation.SUSPEND_DROPIN_LEGACY_TEXT)
+
+    def test_empty_delay_configures_low_battery_only_mode(self):
+        self.setup.delay = ''
+        self.assertTrue(self.setup.configure())
+        sleep_conf = self.setup.read('/etc/systemd/sleep.conf.d/90-pop-hibernation.conf')
+        self.assertNotIn('HibernateDelaySec', sleep_conf)
+        self.assertNotIn('HibernateOnACPower', sleep_conf)
+        self.assertIn('HandleLidSwitchExternalPower=suspend\n',
+                      self.setup.read('/etc/systemd/logind.conf.d/90-lid-close.conf'))
+        self.assertEqual(self.setup.read(hibernation.SUSPEND_DROPIN), hibernation.SUSPEND_DROPIN_LEGACY_TEXT)
+
+    def test_validate_delay_accepts_valid_timespans_and_rejects_invalid(self):
+        for good, expected in (('', ''), ('1h', '1h'), ('30min', '30min'), (' 1h 30min ', '1h 30min')):
+            self.assertEqual(hibernation.validate_delay(good), expected)
+        for bad in ('0', '-1h', 'infinity', '1h\nEvil=1', '5M', 'bogus'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                hibernation.validate_delay(bad)
+
 
 INVOCATION = '0123456789abcdef0123456789abcdef'
 SLEEP_CONF = """# /etc/systemd/sleep.conf
@@ -564,8 +594,11 @@ class SuspendThenHibernateHookTests(unittest.TestCase):
         self.now = 1000.0
         self.slept = []
         self.config = SLEEP_CONF
+        self.ac_online = False
 
     def fake_run(self, args, **kwargs):
+        if args == ['/usr/bin/systemd-ac-power']:
+            return subprocess.CompletedProcess(args, 0 if self.ac_online else 1)
         self.assertEqual(args, ['systemd-analyze', 'cat-config', 'systemd/sleep.conf'])
         return subprocess.CompletedProcess(args, 0, stdout=self.config)
 
@@ -659,6 +692,29 @@ class SuspendThenHibernateHookTests(unittest.TestCase):
         self.call('post')
         self.assertEqual(self.slept, [])
 
+    def test_hibernate_on_ac_power_no_defers_deadline_until_unplugged(self):
+        self.config = SLEEP_CONF + 'HibernateOnACPower=no\n'
+        self.ac_online = True
+        log = self.call('pre')
+        self.assertIn('deferring deadline', log)
+        self.assertFalse(self.state.exists())
+
+        # Unplugged later: next suspend on battery starts the 1h deadline from then.
+        self.ac_online = False
+        self.now = 5000.0
+        self.call('pre')
+        self.assertTrue(self.state.exists())
+        self.now = 5000.0 + 3600 - 1.5
+        self.call('post')
+        self.assertEqual(len(self.slept), 1)
+        self.assertAlmostEqual(self.now + self.slept[0], 5000.0 + 3600 + self.hook['MARGIN'])
+
+        # Plugged back into AC before wake: post returns without waiting.
+        self.ac_online = True
+        self.slept.clear()
+        self.assertIn('not waiting', self.call('post'))
+        self.assertEqual(self.slept, [])
+
     def test_installed_script_never_fails_a_sleep(self):
         """Run the hook as systemd would, with systemd-analyze missing from PATH."""
         self.assertTrue(hibernation.S2H_HOOK_TEXT.startswith('#!/usr/bin/python3 -I\n'))
@@ -675,7 +731,7 @@ class SuspendThenHibernateHookTests(unittest.TestCase):
 
 
 class BatterySuspendDropinTests(unittest.TestCase):
-    """Runs the drop-in's ExecStart command with fake systemd-ac-power and systemd-sleep."""
+    """Verifies both the systemd >= 257 unconditional drop-in and the < 257 AC-checking fallback."""
 
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp())
@@ -685,10 +741,18 @@ class BatterySuspendDropinTests(unittest.TestCase):
         self.sleep.write_text('#!/bin/sh\necho "$@"\n')
         self.sleep.chmod(0o755)
 
-    def run_with_ac_power(self, online):
+    def test_modern_dropin_always_runs_suspend_then_hibernate(self):
+        lines = [line for line in hibernation.SUSPEND_DROPIN_TEXT.splitlines()
+                 if line.startswith('ExecStart=')]
+        self.assertEqual(lines, [
+            'ExecStart=',
+            'ExecStart=/usr/lib/systemd/systemd-sleep suspend-then-hibernate',
+        ])
+
+    def run_legacy_with_ac_power(self, online):
         self.ac.write_text(f'#!/bin/sh\nexit {0 if online else 1}\n')
         self.ac.chmod(0o755)
-        lines = [line for line in hibernation.SUSPEND_DROPIN_TEXT.splitlines()
+        lines = [line for line in hibernation.SUSPEND_DROPIN_LEGACY_TEXT.splitlines()
                  if line.startswith('ExecStart=')]
         # The empty ExecStart= must come first, clearing the stock plain suspend.
         self.assertEqual(lines[0], 'ExecStart=')
@@ -700,8 +764,8 @@ class BatterySuspendDropinTests(unittest.TestCase):
         self.assertNotEqual(script, command[2])
         return subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True, check=True).stdout
 
-    def test_battery_suspend_then_hibernates(self):
-        self.assertEqual(self.run_with_ac_power(False), 'suspend-then-hibernate\n')
+    def test_legacy_battery_suspend_then_hibernates(self):
+        self.assertEqual(self.run_legacy_with_ac_power(False), 'suspend-then-hibernate\n')
 
-    def test_ac_power_only_suspends(self):
-        self.assertEqual(self.run_with_ac_power(True), 'suspend\n')
+    def test_legacy_ac_power_only_suspends(self):
+        self.assertEqual(self.run_legacy_with_ac_power(True), 'suspend\n')
