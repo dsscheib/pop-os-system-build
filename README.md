@@ -169,7 +169,7 @@ Use any of these names with `mise run role <name>`. Press Tab after `mise run ro
 
 | Role (extra tags) | What it sets up |
 | :--- | :--- |
-| `system` | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place; `mise run role system` upgrades too, with snapshots only if the Snapper hook is already installed), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, optional NVMe udev rule |
+| `system` (`gcloud`) | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place; `mise run role system` upgrades too, with snapshots only if the Snapper hook is already installed), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, Google Cloud CLI, optional NVMe udev rule |
 | `snapper` | Snapper root snapshots, `snapper-rollback`, snapshots around APT upgrades, optional hibernation |
 | `toolchains` (`gcc`, `llvm`, `arm`, `avr`, `riscv`) | Newest GCC/G++ and LLVM/Clang (from `apt.llvm.org`), linked into `~/.local/bin`, plus ARM, AVR and RISC-V cross-compilers |
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |
@@ -180,7 +180,7 @@ Use any of these names with `mise run role <name>`. Press Tab after `mise run ro
 | `completions` | Shell completions for `codex`, `herdr`, `rustup` and `cargo` |
 | `stm32` | ST-LINK udev rules and STMicroelectronics tools (opt-in; see below) |
 
-Vendor APT repositories (Mozilla, Google Chrome, VS Code, GitHub CLI, Claude Code) rank everything except their own packages below Pop!_OS and Ubuntu, so they can't replace a system package. That's a ranking, not a ban: a package only the vendor ships can still be installed as a dependency. apt.llvm.org and the KiCad PPA are trusted without that limit, because LLVM's libraries share names with Ubuntu's and the KiCad PPA is meant to replace Ubuntu's `kicad`.
+Vendor APT repositories (Mozilla, Google Chrome, VS Code, GitHub CLI, Google Cloud CLI, Claude Code) rank everything except their own packages below Pop!_OS and Ubuntu, so they can't replace a system package. That's a ranking, not a ban: a package only the vendor ships can still be installed as a dependency. apt.llvm.org and the KiCad PPA are trusted without that limit, because LLVM's libraries share names with Ubuntu's and the KiCad PPA is meant to replace Ubuntu's `kicad`.
 
 ## Optional extras
 

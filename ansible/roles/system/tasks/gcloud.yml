@@ -1,0 +1,77 @@
+---
+- name: Ensure APT keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Download Google Cloud APT signing key
+  ansible.builtin.get_url:
+    url: "{{ pinned_downloads.google_cloud_key.url }}"
+    dest: /etc/apt/keyrings/google-cloud.asc
+    checksum: "sha256:{{ pinned_downloads.google_cloud_key.sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Update system APT cache
+
+- name: Remove legacy Google Cloud APT source list
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/google-cloud-sdk.list
+    state: absent
+  become: true
+
+- name: Configure Google Cloud deb822 APT repository
+  ansible.builtin.deb822_repository:
+    name: google-cloud-sdk
+    types:
+      - deb
+    uris:
+      - https://packages.cloud.google.com/apt
+    suites:
+      - cloud-sdk
+    components:
+      - main
+    architectures:
+      - amd64
+    signed_by: /etc/apt/keyrings/google-cloud.asc
+  become: true
+  notify: Update system APT cache
+
+- name: Limit the google-cloud APT repository to its own packages
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: pop-google-cloud
+    apt_origin_pin_origin: packages.cloud.google.com
+    apt_origin_pin_packages:
+      - google-cloud-cli*
+
+- name: Flush system handlers before installing Google Cloud CLI
+  ansible.builtin.meta: flush_handlers
+
+- name: Check whether Google Cloud deb822 repository is configured on disk
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/google-cloud-sdk.sources
+  register: system_gcloud_repo_stat
+
+- name: Install Google Cloud CLI package
+  ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'google-cloud-cli' not in (workstation_installed_packages | default([])) }}"
+    name: google-cloud-cli
+    state: present
+  become: true
+  when: not ansible_check_mode or system_gcloud_repo_stat.stat.exists
+
+- name: Verify Google Cloud CLI version
+  ansible.builtin.command:
+    argv:
+      - gcloud
+      - --version
+  changed_when: false
+  when: not ansible_check_mode

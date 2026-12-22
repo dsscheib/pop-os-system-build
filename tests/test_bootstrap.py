@@ -528,6 +528,7 @@ install_uv
             'claude_code_key',
             'kicad_key',
             'google_chrome_key',
+            'google_cloud_key',
             'llvm_key',
         }
         self.assertEqual(set(v2_downloads.keys()), expected_keys)
@@ -674,6 +675,7 @@ install_uv
         self.assertIn('antigravity', bin_task['tags'])
 
         for rel_path in (
+            'roles/system/tasks/gcloud.yml',
             'roles/toolchains/tasks/llvm.yml',
             'roles/browsers/tasks/chrome.yml',
         ):
