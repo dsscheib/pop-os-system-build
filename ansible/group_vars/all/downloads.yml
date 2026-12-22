@@ -58,6 +58,10 @@ pinned_downloads:
     version: "2026-10-31"
     url: "https://dl.google.com/linux/linux_signing_key.pub"
     sha256: "54dea5f6c2a26091578cf52a999cebc6b64df478d37ad4dce96376b711e3b27c"
+  google_cloud_key:
+    version: "2026-12-21"
+    url: "https://packages.cloud.google.com/apt/doc/apt-key.gpg"
+    sha256: "3ecc63922b7795eb23fdc449ff9396f9114cb3cf186d6f5b53ad4cc3ebfbb11f"
   llvm_key:
     version: "2026-11-11"
     url: "https://apt.llvm.org/llvm-snapshot.gpg.key"

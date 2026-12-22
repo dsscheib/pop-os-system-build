@@ -372,6 +372,7 @@ g++ --version >/dev/null
 clang --version >/dev/null
 podman --version >/dev/null
 gh --version >/dev/null
+gcloud --version >/dev/null
 firefox-devedition --version >/dev/null
 google-chrome --version >/dev/null
 code --version --no-sandbox >/dev/null

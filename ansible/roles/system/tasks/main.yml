@@ -76,6 +76,12 @@
   become: true
   when: not ansible_check_mode or system_githubcli_repo_stat.stat.exists
 
+- name: Configure and install Google Cloud CLI
+  ansible.builtin.import_tasks: gcloud.yml
+  tags:
+    - system
+    - gcloud
+
 - name: Ensure hardware device groups exist
   ansible.builtin.group:
     name: "{{ item }}"

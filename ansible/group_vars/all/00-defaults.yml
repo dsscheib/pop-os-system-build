@@ -21,6 +21,9 @@ legacy_apt_sources:
   - legacy: /etc/apt/sources.list.d/githubcli.list
     replacement: /etc/apt/sources.list.d/githubcli.sources
     tags: [system]
+  - legacy: /etc/apt/sources.list.d/google-cloud-sdk.list
+    replacement: /etc/apt/sources.list.d/google-cloud-sdk.sources
+    tags: [system, gcloud]
   - legacy: /etc/apt/sources.list.d/llvm.list
     replacement: /etc/apt/sources.list.d/llvm.sources
     tags: [toolchains, llvm]

@@ -1409,6 +1409,7 @@ main "$1"
             'browsers/tasks/firefox.yml': ('packages.mozilla.org', ['firefox-devedition*']),
             'browsers/tasks/chrome.yml': ('dl.google.com', ['google-chrome-*']),
             'system/tasks/main.yml': ('cli.github.com', ['gh']),
+            'system/tasks/gcloud.yml': ('packages.cloud.google.com', ['google-cloud-cli*']),
             'desktop_apps/tasks/apt_apps.yml': ('packages.microsoft.com', ['code', 'code-insiders']),
             'ai_agents/tasks/main.yml': ('downloads.claude.ai', ['claude-code']),
         }
@@ -1436,6 +1437,8 @@ main "$1"
         # writing the source but before its cache update.
         repos = [
             ('system/tasks/main.yml', 'Download GitHub CLI APT signing key', 'Install GitHub CLI package', "'gh'"),
+            ('system/tasks/gcloud.yml', 'Download Google Cloud APT signing key', 'Install Google Cloud CLI package',
+             "'google-cloud-cli'"),
             ('toolchains/tasks/llvm.yml', 'Download LLVM APT signing key', 'Install versioned LLVM toolchain packages',
              'llvm_packages | first'),
             ('browsers/tasks/firefox.yml', 'Download Mozilla APT signing key', 'Install Firefox Developer Edition',
@@ -1654,6 +1657,28 @@ main "$1"
             width = int.from_bytes(png_bytes[16:20], 'big')
             height = int.from_bytes(png_bytes[20:24], 'big')
             self.assertEqual((width, height), (128, 128))
+
+    def test_gcloud_is_wired_into_system_role_with_standalone_tag_and_legacy_cleanup(self):
+        system_tasks = yaml.safe_load((REPO / 'ansible/roles/system/tasks/main.yml').read_text(encoding='utf-8'))
+        import_task = next(t for t in system_tasks if t.get('ansible.builtin.import_tasks') == 'gcloud.yml')
+        self.assertEqual(set(import_task['tags']), {'system', 'gcloud'})
+
+        defaults = yaml.safe_load((REPO / 'ansible/group_vars/all/00-defaults.yml').read_text(encoding='utf-8'))
+        legacy = next(
+            item for item in defaults['legacy_apt_sources']
+            if item['legacy'] == '/etc/apt/sources.list.d/google-cloud-sdk.list'
+        )
+        self.assertEqual(legacy['replacement'], '/etc/apt/sources.list.d/google-cloud-sdk.sources')
+        self.assertEqual(set(legacy['tags']), {'system', 'gcloud'})
+
+        gcloud_tasks = yaml.safe_load((REPO / 'ansible/roles/system/tasks/gcloud.yml').read_text(encoding='utf-8'))
+        repo_task = next(t for t in gcloud_tasks if 'ansible.builtin.deb822_repository' in t)
+        repo = repo_task['ansible.builtin.deb822_repository']
+        self.assertEqual(repo['name'], 'google-cloud-sdk')
+        self.assertEqual(repo['uris'], ['https://packages.cloud.google.com/apt'])
+        self.assertEqual(repo['suites'], ['cloud-sdk'])
+        self.assertEqual(repo['components'], ['main'])
+        self.assertEqual(repo['signed_by'], '/etc/apt/keyrings/google-cloud.asc')
 
 if __name__ == '__main__':
     unittest.main()
