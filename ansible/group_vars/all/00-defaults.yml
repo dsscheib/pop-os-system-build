@@ -171,14 +171,22 @@ stm32_tools:
   - cubeprog
   - sw4stm32
 
+# AI coding tool toggles (override in local.yml to pick which ones to install).
+# install_antigravity installs both the Antigravity CLI (agy) and Antigravity IDE.
+install_claude_code: true
+install_antigravity: true
+install_codex: true
+install_copilot: true
+
 # Rolling AI coding CLIs installed via npm into an isolated prefix (outside Mise lockfiles).
 # Installed once Node/npm is available (typically on the second apply, after `mise run auth`).
 ai_npm_prefix: "{{ workstation_home }}/.local/share/pop-workstation/ai-npm"
-ai_npm_packages:
-  - name: "@openai/codex"
-    bin: codex
-  - name: "@github/copilot"
-    bin: copilot
+ai_codex_npm_package:
+  name: "@openai/codex"
+  bin: codex
+ai_copilot_npm_package:
+  name: "@github/copilot"
+  bin: copilot
 
 # Herdr agent skill and integration targets
 herdr_skill_dirs:

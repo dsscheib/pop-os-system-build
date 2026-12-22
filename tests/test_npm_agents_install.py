@@ -134,6 +134,87 @@ done
             f'install -g --prefix {self.prefix} --no-fund --no-audit @github/copilot@latest',
         ])
 
+    def apply_role(self, install_codex=True, install_copilot=True, tags=None):
+        search_dirs = [str(self.home / '.local/bin'), str(self.stub_bin), '/usr/bin', '/bin']
+        playbook = self.root / 'role-playbook.yml'
+        playbook.write_text(f'''- hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    workstation_home: "{self.home}"
+    workstation_local_bin: "{self.home}/.local/bin"
+    workstation_path: "{':'.join(search_dirs)}"
+    repo_root: "{REPO}"
+    install_claude_code: false
+    install_antigravity: false
+    install_codex: {str(install_codex).lower()}
+    install_copilot: {str(install_copilot).lower()}
+    ai_npm_prefix: "{self.prefix}"
+    ai_codex_npm_package:
+      name: "@openai/codex"
+      bin: codex
+    ai_copilot_npm_package:
+      name: "@github/copilot"
+      bin: copilot
+  roles:
+    - role: ai_agents
+''')
+        env = dict(os.environ, HOME=str(self.home), ANSIBLE_ROLES_PATH=str(REPO / 'ansible/roles'),
+                   ANSIBLE_LOCALHOST_WARNING='false', ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+                   ANSIBLE_NOCOLOR='1')
+        cmd = ['ansible-playbook', str(playbook)]
+        if tags:
+            cmd.extend(['--tags', tags])
+        return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
+
+    def test_role_toggle_installs_only_codex(self):
+        self.install_npm_stub()
+        result = self.apply_role(install_codex=True, install_copilot=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.npm_calls(), [
+            f'install -g --prefix {self.prefix} --no-fund --no-audit @openai/codex@latest',
+        ])
+        self.assertTrue((self.home / '.local/bin/codex').is_file())
+        self.assertFalse((self.home / '.local/bin/copilot').exists())
+
+    def test_role_toggle_installs_only_copilot(self):
+        self.install_npm_stub()
+        result = self.apply_role(install_codex=False, install_copilot=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.npm_calls(), [
+            f'install -g --prefix {self.prefix} --no-fund --no-audit @github/copilot@latest',
+        ])
+        self.assertTrue((self.home / '.local/bin/copilot').is_file())
+        self.assertFalse((self.home / '.local/bin/codex').exists())
+
+    def test_role_tags_select_codex_and_copilot_independently(self):
+        self.install_npm_stub()
+        codex_res = self.apply_role(install_codex=True, install_copilot=True, tags='codex')
+        self.assertEqual(codex_res.returncode, 0, codex_res.stdout + codex_res.stderr)
+        self.assertEqual(self.npm_calls(), [
+            f'install -g --prefix {self.prefix} --no-fund --no-audit @openai/codex@latest',
+        ])
+        self.assertTrue((self.home / '.local/bin/codex').is_file())
+        self.assertFalse((self.home / '.local/bin/copilot').exists())
+
+        copilot_res = self.apply_role(install_codex=True, install_copilot=True, tags='copilot')
+        self.assertEqual(copilot_res.returncode, 0, copilot_res.stdout + copilot_res.stderr)
+        self.assertEqual(self.npm_calls(), [
+            f'install -g --prefix {self.prefix} --no-fund --no-audit @openai/codex@latest',
+            f'install -g --prefix {self.prefix} --no-fund --no-audit @github/copilot@latest',
+        ])
+        self.assertTrue((self.home / '.local/bin/copilot').is_file())
+
+    def test_role_with_all_ai_toggles_false_makes_no_changes(self):
+        self.install_npm_stub()
+        shutil.rmtree(self.home / '.local/bin')
+        result = self.apply_role(install_codex=False, install_copilot=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('changed=0', result.stdout)
+        self.assertEqual(self.npm_calls(), [])
+        self.assertFalse((self.home / '.local/bin').exists())
+        self.assertFalse(self.prefix.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

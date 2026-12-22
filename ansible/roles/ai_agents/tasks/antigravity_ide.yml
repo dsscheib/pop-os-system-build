@@ -1,0 +1,170 @@
+---
+# Imported by main.yml with the ai_agents, antigravity, antigravity_ide, and desktop_gui tags.
+# Owner bits only so existing directories keep their permissions and match desktop_apps.
+- name: Ensure Antigravity IDE user directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "u=rwx"
+  loop:
+    - "{{ workstation_home }}/Applications"
+    - "{{ workstation_home }}/.local/share/applications"
+
+- name: Set Antigravity IDE path facts
+  ansible.builtin.set_fact:
+    ai_agents_agy_ide_versions: "{{ workstation_home }}/Applications/.antigravity-ide.versions"
+    ai_agents_agy_ide_install_dir: "{{ workstation_home }}/Applications/.antigravity-ide.versions/{{ pinned_downloads.antigravity_ide.version }}"
+    ai_agents_agy_ide_link: "{{ workstation_home }}/Applications/antigravity-ide"
+    ai_agents_agy_ide_app_dir: >-
+      {{ workstation_home ~ '/Applications/.antigravity-ide.versions/' ~ pinned_downloads.antigravity_ide.version
+         ~ '/Antigravity IDE' }}
+
+- name: Ensure Antigravity IDE versions directory exists
+  ansible.builtin.file:
+    path: "{{ ai_agents_agy_ide_versions }}"
+    state: directory
+    mode: "0755"
+
+- name: Check whether pinned Antigravity IDE CLI wrapper exists
+  ansible.builtin.stat:
+    path: "{{ ai_agents_agy_ide_app_dir }}/bin/antigravity-ide"
+  register: ai_agents_agy_ide_cli_stat
+
+- name: Check whether pinned Antigravity IDE binary exists
+  ansible.builtin.stat:
+    path: "{{ ai_agents_agy_ide_app_dir }}/antigravity-ide"
+  register: ai_agents_agy_ide_bin_stat
+
+- name: Decide whether pinned Antigravity IDE version is installed
+  ansible.builtin.set_fact:
+    ai_agents_agy_ide_installed: >-
+      {{ (ai_agents_agy_ide_cli_stat.stat.isreg | default(false))
+         and (ai_agents_agy_ide_cli_stat.stat.executable | default(false))
+         and (ai_agents_agy_ide_bin_stat.stat.isreg | default(false))
+         and (ai_agents_agy_ide_bin_stat.stat.executable | default(false)) }}
+
+- name: Download and extract pinned Antigravity IDE archive
+  when:
+    - not (ai_agents_agy_ide_installed | bool)
+    - not ansible_check_mode
+  block:
+    - name: Create temporary workspace for Antigravity IDE download
+      ansible.builtin.tempfile:
+        path: "{{ ai_agents_agy_ide_versions }}"
+        state: directory
+        prefix: .tmp-pop-agy-ide-
+      register: ai_agents_agy_ide_tmpdir
+
+    - name: Download verified Antigravity IDE archive
+      ansible.builtin.get_url:
+        url: "{{ pinned_downloads.antigravity_ide.url }}"
+        dest: "{{ ai_agents_agy_ide_tmpdir.path }}/antigravity-ide.tar.gz"
+        checksum: "sha256:{{ pinned_downloads.antigravity_ide.sha256 }}"
+        mode: "0644"
+
+    - name: Extract Antigravity IDE archive safely
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ repo_root }}/scripts/st_assets.py"
+          - tar
+          - "{{ ai_agents_agy_ide_tmpdir.path }}/antigravity-ide.tar.gz"
+          - "{{ ai_agents_agy_ide_tmpdir.path }}/extracted"
+      changed_when: true
+
+    - name: Verify extracted Antigravity IDE CLI wrapper exists
+      ansible.builtin.stat:
+        path: "{{ ai_agents_agy_ide_tmpdir.path }}/extracted/Antigravity IDE/bin/antigravity-ide"
+      register: ai_agents_agy_ide_extracted_cli_stat
+      failed_when: >-
+        not ((ai_agents_agy_ide_extracted_cli_stat.stat.isreg | default(false))
+             and (ai_agents_agy_ide_extracted_cli_stat.stat.executable | default(false)))
+
+    - name: Verify extracted Antigravity IDE binary exists
+      ansible.builtin.stat:
+        path: "{{ ai_agents_agy_ide_tmpdir.path }}/extracted/Antigravity IDE/antigravity-ide"
+      register: ai_agents_agy_ide_extracted_bin_stat
+      failed_when: >-
+        not ((ai_agents_agy_ide_extracted_bin_stat.stat.isreg | default(false))
+             and (ai_agents_agy_ide_extracted_bin_stat.stat.executable | default(false)))
+
+    - name: Remove incomplete Antigravity IDE directory if present
+      ansible.builtin.file:
+        path: "{{ ai_agents_agy_ide_install_dir }}"
+        state: absent
+
+    - name: Move validated Antigravity IDE release into place
+      ansible.builtin.command:
+        argv:
+          - mv
+          - -T
+          - "{{ ai_agents_agy_ide_tmpdir.path }}/extracted"
+          - "{{ ai_agents_agy_ide_install_dir }}"
+      changed_when: true
+  always:
+    - name: Remove temporary Antigravity IDE workspace
+      ansible.builtin.file:
+        path: "{{ ai_agents_agy_ide_tmpdir.path }}"
+        state: absent
+      when: ai_agents_agy_ide_tmpdir.path is defined
+
+- name: Report Antigravity IDE drift in check mode
+  ansible.builtin.debug:
+    msg: "Would download and install Antigravity IDE {{ pinned_downloads.antigravity_ide.version }}"
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - not (ai_agents_agy_ide_installed | bool)
+
+- name: Link active Antigravity IDE directory
+  ansible.builtin.file:
+    src: "{{ ai_agents_agy_ide_install_dir }}"
+    dest: "{{ ai_agents_agy_ide_link }}"
+    state: link
+    force: true
+  when: not ansible_check_mode or (ai_agents_agy_ide_installed | bool)
+
+- name: Install Antigravity IDE wrapper script
+  ansible.builtin.copy:
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      exec "{{ ai_agents_agy_ide_app_dir }}/bin/antigravity-ide" "$@"
+    dest: "{{ workstation_local_bin }}/antigravity-ide"
+    mode: "0755"
+  when: not ansible_check_mode or (workstation_local_bin is directory)
+
+- name: Install Antigravity IDE desktop entry
+  ansible.builtin.copy:
+    content: |
+      [Desktop Entry]
+      Version=1.0
+      Type=Application
+      Name=Antigravity IDE
+      Comment=Agentic Development Environment
+      GenericName=Text Editor
+      Exec="{{ workstation_local_bin }}/antigravity-ide" %F
+      Icon={{ ai_agents_agy_ide_app_dir }}/resources/app/resources/linux/code.png
+      Terminal=false
+      Categories=Development;IDE;
+      StartupWMClass=antigravity-ide
+    dest: "{{ workstation_home }}/.local/share/applications/antigravity-ide.desktop"
+    mode: "0644"
+  when: not ansible_check_mode or (workstation_home ~ '/.local/share/applications') is directory
+  notify: Refresh ai_agents desktop applications database
+
+- name: Validate Antigravity IDE desktop entry
+  ansible.builtin.command:
+    argv:
+      - desktop-file-validate
+      - "{{ workstation_home }}/.local/share/applications/antigravity-ide.desktop"
+  changed_when: false
+  when: not ansible_check_mode
+
+# Only after the wrapper and desktop entry point at the new version.
+- name: Prune superseded Antigravity IDE versions
+  ansible.builtin.import_role:
+    name: prune_versions
+  vars:
+    prune_versions_dir: "{{ ai_agents_agy_ide_versions }}"
+    prune_versions_keep: "{{ pinned_downloads.antigravity_ide.version }}"

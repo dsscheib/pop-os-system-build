@@ -1,5 +1,5 @@
 ---
-# Imported by main.yml with the ai_agents, codex, and copilot tags.
+# Imported per-tool by codex.yml and copilot.yml.
 # Rolling npm-based AI CLIs live in an isolated prefix under ~/.local/share/pop-workstation
 # so they stay out of Mise's lockfiles and survive Node upgrades.
 - name: Locate npm for rolling AI CLIs

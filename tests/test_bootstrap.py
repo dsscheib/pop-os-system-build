@@ -522,6 +522,7 @@ install_uv
             'hyper_backup_explorer',
             'arduino_ide',
             'cosmic_swipe',
+            'antigravity_ide',
             'vscode_key',
             'mozilla_key',
             'githubcli_key',
@@ -540,6 +541,7 @@ install_uv
             'hyper_backup_explorer',
             'arduino_ide',
             'cosmic_swipe',
+            'antigravity_ide',
         }
         deb_version_keys = {'synology', 'appimagelauncher'}
         fingerprint_key_keys = {'kicad_key'}

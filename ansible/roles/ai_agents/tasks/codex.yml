@@ -1,0 +1,7 @@
+---
+# Imported by main.yml with the ai_agents and codex tags.
+- name: Install rolling OpenAI Codex CLI via npm
+  ansible.builtin.import_tasks: npm_agents.yml
+  vars:
+    ai_npm_packages:
+      - "{{ ai_codex_npm_package }}"

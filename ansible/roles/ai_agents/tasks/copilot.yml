@@ -1,0 +1,7 @@
+---
+# Imported by main.yml with the ai_agents and copilot tags.
+- name: Install rolling GitHub Copilot CLI via npm
+  ansible.builtin.import_tasks: npm_agents.yml
+  vars:
+    ai_npm_packages:
+      - "{{ ai_copilot_npm_package }}"

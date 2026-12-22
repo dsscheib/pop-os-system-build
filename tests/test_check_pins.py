@@ -376,5 +376,26 @@ class CheckPinsTests(unittest.TestCase):
                                   known={pin.name: {'version': '1.0'}})
         self.assertEqual(calls, [])
 
+    def test_lookup_antigravity_ide_deduplicates_matching_links_and_rejects_ambiguity(self):
+        url_a = (
+            'https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/'
+            '2.10.0-5643617398816768/linux-x64/Antigravity%20IDE.tar.gz'
+        )
+        url_b = (
+            'https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/'
+            '2.11.0-9999999999999999/linux-x64/Antigravity%20IDE.tar.gz'
+        )
+        html_dup = f'<a href="{url_a}">Linux</a><a href="{url_a}">Googlebook</a>'
+        with mock.patch.object(check_pins, 'http_text', return_value=html_dup):
+            self.assertEqual(
+                check_pins.lookup_antigravity_ide(),
+                {'version': '2.10.0-5643617398816768', 'url': url_a},
+            )
+        for bad_html in ('<html>no links</html>', f'<a href="{url_a}">A</a><a href="{url_b}">B</a>'):
+            with self.subTest(html=bad_html):
+                with mock.patch.object(check_pins, 'http_text', return_value=bad_html):
+                    with self.assertRaises(RuntimeError):
+                        check_pins.lookup_antigravity_ide()
+
 if __name__ == '__main__':
     unittest.main()

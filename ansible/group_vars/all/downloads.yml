@@ -34,6 +34,10 @@ pinned_downloads:
     version: "v0.2.0"
     url: "https://github.com/dsscheib/cosmic-swipe/releases/download/v0.2.0/cosmic-swipe-v0.2.0-x86_64-linux.tar.gz"
     sha256: "d1634727d2de5ccde01a7f3796c8ede838e061ec03fb9a949a5cbcb086b89eef"
+  antigravity_ide:
+    version: "2.10.0-5643617398816768"
+    url: "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.10.0-5643617398816768/linux-x64/Antigravity%20IDE.tar.gz"
+    sha256: "f95d60362a342e7a19186825b4dde57d5031eb9d1c820519a967ed2fc824d09d"
   vscode_key:
     version: "2026-10-13"
     url: "https://packages.microsoft.com/keys/microsoft.asc"

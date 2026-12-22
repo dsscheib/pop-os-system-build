@@ -1411,7 +1411,7 @@ main "$1"
             'system/tasks/main.yml': ('cli.github.com', ['gh']),
             'system/tasks/gcloud.yml': ('packages.cloud.google.com', ['google-cloud-cli*']),
             'desktop_apps/tasks/apt_apps.yml': ('packages.microsoft.com', ['code', 'code-insiders']),
-            'ai_agents/tasks/main.yml': ('downloads.claude.ai', ['claude-code']),
+            'ai_agents/tasks/claude_code.yml': ('downloads.claude.ai', ['claude-code']),
         }
 
         def tasks(items):
@@ -1447,7 +1447,7 @@ main "$1"
              "'google-chrome-stable'"),
             ('desktop_apps/tasks/apt_apps.yml', 'Download VS Code APT signing key', 'Install VS Code package', "'code'"),
             ('desktop_apps/tasks/apt_apps.yml', 'Install verified KiCad PPA signing key', 'Install KiCad package', "'kicad'"),
-            ('ai_agents/tasks/main.yml', 'Download Claude Code APT signing key', 'Install claude-code package',
+            ('ai_agents/tasks/claude_code.yml', 'Download Claude Code APT signing key', 'Install claude-code package',
              "'claude-code'"),
         ]
 
@@ -1611,6 +1611,40 @@ main "$1"
             clear_handler['ansible.builtin.file'],
             {'path': '{{ workstation_home }}/.cache/thumbnails/fail', 'state': 'absent'},
         )
+
+    def test_ai_agents_installers_are_separated_with_config_toggles(self):
+        defaults = yaml.safe_load((REPO / 'ansible/group_vars/all/00-defaults.yml').read_text(encoding='utf-8'))
+        example = (REPO / 'ansible/group_vars/all/local.yml.example').read_text(encoding='utf-8')
+        toggles = ('install_claude_code', 'install_antigravity', 'install_codex', 'install_copilot')
+        for toggle in toggles:
+            with self.subTest(toggle=toggle):
+                self.assertIs(defaults[toggle], True)
+                self.assertIn(toggle, example)
+
+        main_tasks = yaml.safe_load((REPO / 'ansible/roles/ai_agents/tasks/main.yml').read_text(encoding='utf-8'))
+        imports = {
+            t['ansible.builtin.import_tasks']: t
+            for t in main_tasks
+            if 'ansible.builtin.import_tasks' in t
+        }
+        expected = {
+            'claude_code.yml': ('install_claude_code | bool', {'ai_agents', 'claudecode'}),
+            'antigravity.yml': ('install_antigravity | bool', {'ai_agents', 'antigravity'}),
+            'antigravity_ide.yml': (
+                'install_antigravity | bool',
+                {'ai_agents', 'antigravity', 'antigravity_ide', 'desktop_gui'},
+            ),
+            'codex.yml': ('install_codex | bool', {'ai_agents', 'codex'}),
+            'copilot.yml': ('install_copilot | bool', {'ai_agents', 'copilot'}),
+        }
+        self.assertEqual(set(imports), set(expected))
+        for filename, (when_expr, tags) in expected.items():
+            with self.subTest(task_file=filename):
+                self.assertTrue((REPO / 'ansible/roles/ai_agents/tasks' / filename).is_file())
+                self.assertEqual(imports[filename]['when'], when_expr)
+                self.assertEqual(set(imports[filename]['tags']), tags)
+        self.assertNotIn('copilot', imports['codex.yml']['tags'])
+        self.assertNotIn('codex', imports['copilot.yml']['tags'])
 
     def test_pdf_thumbnailer_wrapper_renders_synthetic_pdf_to_png(self):
         if shutil.which('pdftoppm') is None:
