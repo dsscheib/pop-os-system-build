@@ -219,6 +219,8 @@ This repo pins the apps it downloads directly (Arduino IDE, Saleae Logic, the Ne
 
 `agy` is unpinned: on a fresh machine (or if the active binary is missing or broken), `mise run apply` fetches the latest release from Google's updater manifest and verifies its SHA-512. Once a working `agy` is installed, `apply` leaves it alone so `agy update` and its background auto-updater keep it current without ever rolling back.
 
+The standalone **Antigravity IDE** (installed alongside `agy` when `install_antigravity` is enabled) is pinned in `ansible/group_vars/all/downloads.yml` because Google does not auto-update the Linux IDE tarball. Update it with `mise run pins --bump antigravity_ide`.
+
 ## When something goes wrong
 
 Start with:

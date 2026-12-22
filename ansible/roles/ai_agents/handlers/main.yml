@@ -3,3 +3,11 @@
   ansible.builtin.apt:
     update_cache: true
   become: true
+
+- name: Refresh ai_agents desktop applications database
+  ansible.builtin.command:
+    argv:
+      - update-desktop-database
+      - "{{ workstation_home }}/.local/share/applications"
+  changed_when: true
+  failed_when: false

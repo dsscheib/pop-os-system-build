@@ -1,0 +1,78 @@
+---
+# Imported by main.yml with the ai_agents and claudecode tags.
+- name: Ensure APT keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
+- name: Download Claude Code APT signing key
+  ansible.builtin.get_url:
+    url: "{{ pinned_downloads.claude_code_key.url }}"
+    dest: /etc/apt/keyrings/claude-code.asc
+    checksum: "sha256:{{ pinned_downloads.claude_code_key.sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  notify: Update ai_agents APT cache
+
+- name: Remove legacy Claude Code APT source list
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/claude-code.list
+    state: absent
+  become: true
+
+- name: Configure Claude Code deb822 APT repository
+  ansible.builtin.deb822_repository:
+    name: claude-code
+    types:
+      - deb
+    uris:
+      - https://downloads.claude.ai/claude-code/apt/latest
+    suites:
+      - latest
+    components:
+      - main
+    architectures:
+      - amd64
+    signed_by: /etc/apt/keyrings/claude-code.asc
+  become: true
+  notify: Update ai_agents APT cache
+
+- name: Limit the claude-code APT repository to its own packages
+  ansible.builtin.import_role:
+    name: apt_origin_pin
+  vars:
+    apt_origin_pin_name: pop-claude-code
+    apt_origin_pin_origin: downloads.claude.ai
+    apt_origin_pin_packages:
+      - claude-code
+
+- name: Flush ai_agents handlers before installing Claude Code
+  ansible.builtin.meta: flush_handlers
+
+- name: Check whether Claude Code deb822 repository is configured on disk
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/claude-code.sources
+  register: ai_agents_claude_repo_stat
+
+- name: Install claude-code package
+  ansible.builtin.apt:
+    # A source written by an interrupted run never got its package list: refresh first.
+    update_cache: "{{ 'claude-code' not in (workstation_installed_packages | default([])) }}"
+    name: claude-code
+    state: present
+  become: true
+  when: not ansible_check_mode or ai_agents_claude_repo_stat.stat.exists
+
+- name: Verify Claude Code CLI version
+  ansible.builtin.command:
+    argv:
+      - claude
+      - --version
+  changed_when: false
+  when: not ansible_check_mode

@@ -381,6 +381,8 @@ kicad-cli --version >/dev/null
 "$HOME/.local/share/nvim-python/bin/python" -c 'import pynvim'
 claude --version >/dev/null
 agy --version >/dev/null
+test -x "$HOME/.local/bin/antigravity-ide"
+desktop-file-validate "$HOME/.local/share/applications/antigravity-ide.desktop"
 test -x "$HOME/.local/bin/arduino-ide"
 desktop-file-validate "$HOME/.local/share/applications/arduino-ide.desktop"
 test -x "$HOME/.local/bin/saleae-logic"

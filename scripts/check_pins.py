@@ -60,6 +60,7 @@ PINS = [
         ('github', 'arduino/arduino-ide', r'_Linux_64bit\.zip$')),
     Pin('cosmic_swipe', 'download', 'cosmic_swipe',
         ('github', 'dsscheib/cosmic-swipe', r'-x86_64-linux\.tar\.gz$')),
+    Pin('antigravity_ide', 'download', 'antigravity_ide', ('antigravity_ide',)),
     Pin('mise', 'bootstrap', 'MISE', ('github', 'jdx/mise', r'^mise-v[0-9.]+-linux-x64$')),
     Pin('uv', 'bootstrap', 'UV', ('github', 'astral-sh/uv', r'^uv-x86_64-unknown-linux-gnu\.tar\.gz$')),
     Pin('ansible-core', 'bootstrap-version', 'ANSIBLE_CORE_VERSION', ('pypi', 'ansible-core')),
@@ -170,6 +171,21 @@ def lookup_github(repo, asset_pattern):
             'digest': digest.removeprefix('sha256:') if digest.startswith('sha256:') else ''}
 
 
+def lookup_antigravity_ide():
+    page = 'https://antigravity.google/download/'
+    matches = sorted(set(re.findall(
+        r'(https://edgedl\.me\.gvt1\.com/edgedl/release2/[^"\'<>\s]+/stable/'
+        r'([0-9][0-9.]*-[0-9]+)/linux-x64/Antigravity%20IDE\.tar\.gz)',
+        http_text(page),
+    )))
+    if len(matches) != 1:
+        raise RuntimeError(
+            f'expected one Antigravity IDE linux-x64 download at {page}, found {len(matches)}'
+        )
+    url, version = matches[0]
+    return {'version': version, 'url': url}
+
+
 def lookup_saleae():
     url = http_final_url('https://logic2api.saleae.com/download?os=linux&arch=x64')
     match = re.search(r'Logic-([0-9][0-9.]*)-linux-x64\.AppImage$', url)
@@ -237,6 +253,7 @@ def lookup_kicad(current):
 
 LOOKUPS = {
     'github': lookup_github, 'saleae': lookup_saleae, 'synology': lookup_synology,
+    'antigravity_ide': lookup_antigravity_ide,
     'pypi': lookup_pypi, 'galaxy': lookup_galaxy,
     'commit': lookup_commit, 'llvm': lookup_llvm, 'kicad': lookup_kicad,
 }

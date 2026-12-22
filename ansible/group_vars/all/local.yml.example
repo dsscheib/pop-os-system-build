@@ -22,3 +22,10 @@
 # cosmic-swipe (four-finger up/down gestures) installs on every COSMIC desktop; set false
 # on a machine where you don't want it, or everywhere once COSMIC ships the gestures itself
 # install_cosmic_swipe: false
+
+# AI coding tools install by default; set any of these false to skip them.
+# install_antigravity installs both the Antigravity CLI (agy) and Antigravity IDE.
+# install_claude_code: false
+# install_antigravity: false
+# install_codex: false
+# install_copilot: false
