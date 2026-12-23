@@ -67,6 +67,48 @@
         path: /etc/apt/sources.list.d/vscode.sources
       register: desktop_apps_vscode_repo_stat
 
+    - name: Check VS Code debconf settings
+      ansible.builtin.command:
+        argv:
+          - debconf-show
+          - code
+      register: desktop_apps_vscode_debconf
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      become: true
+
+    - name: Check whether VS Code installed its /usr/bin/copilot shim
+      ansible.builtin.stat:
+        path: "{{ desktop_apps_vscode_copilot_link_path | default('/usr/bin/copilot') }}"
+        follow: false
+      register: desktop_apps_vscode_copilot_link
+
+    - name: Preseed VS Code debconf to disable its copilot shim and repo rewrite
+      ansible.builtin.command:
+        argv:
+          - debconf-set-selections
+        stdin: "code {{ item }} boolean false\n"
+      loop:
+        - code/add-copilot-command
+        - code/add-microsoft-repo
+      changed_when: true
+      become: true
+      when:
+        - not ansible_check_mode
+        - not (desktop_apps_vscode_debconf.stdout | default('') is search('(?m)^\\*?\\s*' ~ (item | regex_escape) ~ ':\\s*false$'))
+
+    - name: Report VS Code debconf drift in check mode
+      ansible.builtin.debug:
+        msg: "Would preseed code {{ item }} = false"
+      loop:
+        - code/add-copilot-command
+        - code/add-microsoft-repo
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - not (desktop_apps_vscode_debconf.stdout | default('') is search('(?m)^\\*?\\s*' ~ (item | regex_escape) ~ ':\\s*false$'))
+
     - name: Install VS Code package
       ansible.builtin.apt:
         # A source written by an interrupted run never got its package list: refresh first.
@@ -75,6 +117,31 @@
         state: present
       become: true
       when: not ansible_check_mode or desktop_apps_vscode_repo_stat.stat.exists
+
+    - name: Reconfigure VS Code to remove its /usr/bin/copilot shim when present
+      ansible.builtin.command:
+        argv:
+          - dpkg-reconfigure
+          - -f
+          - noninteractive
+          - code
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      changed_when: true
+      become: true
+      when:
+        - not ansible_check_mode
+        - desktop_apps_vscode_copilot_link.stat.islnk | default(false)
+        - desktop_apps_vscode_copilot_link.stat.lnk_source | default('') == '/usr/share/code/bin/copilot-shim/copilot'
+
+    - name: Report VS Code /usr/bin/copilot shim removal in check mode
+      ansible.builtin.debug:
+        msg: "Would run dpkg-reconfigure code to remove VS Code's /usr/bin/copilot shim"
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - desktop_apps_vscode_copilot_link.stat.islnk | default(false)
+        - desktop_apps_vscode_copilot_link.stat.lnk_source | default('') == '/usr/share/code/bin/copilot-shim/copilot'
 
 - name: Configure and install KiCad 10 and kicad-python
   tags:
