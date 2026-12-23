@@ -4,13 +4,13 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-MISE_VERSION="v2026.12.11"
-MISE_URL="https://github.com/jdx/mise/releases/download/v2026.12.11/mise-v2026.12.11-linux-x64"
-MISE_SHA256="5096d3136955bbb50a224aae8eb98672f2063600883ecde30a6e707215745b11"
+MISE_VERSION="v2026.12.15"
+MISE_URL="https://github.com/jdx/mise/releases/download/v2026.12.15/mise-v2026.12.15-linux-x64"
+MISE_SHA256="4c77424757584f22625ded67881298f1a7131da2284ad60aab6b765f24c96b2d"
 
-UV_VERSION="0.13.15"
-UV_URL="https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz"
-UV_SHA256="0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab"
+UV_VERSION="0.14.0"
+UV_URL="https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_SHA256="5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
 
 ANSIBLE_CORE_VERSION="2.22.1"
 ANSIBLE_LINT_VERSION="26.11.1"
