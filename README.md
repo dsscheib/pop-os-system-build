@@ -170,7 +170,7 @@ Use any of these names with `mise run role <name>`. Press Tab after `mise run ro
 
 | Role (extra tags) | What it sets up |
 | :--- | :--- |
-| `system` (`gcloud`) | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place; `mise run role system` upgrades too, with snapshots only if the Snapper hook is already installed), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, Google Cloud CLI, optional NVMe udev rule |
+| `system` (`gcloud`) | APT upgrades (run at the end of the play, after the Snapper hook and vendor sources are in place; `mise run role system` upgrades too, with snapshots only if the Snapper hook is already installed), UFW firewall, `dialout`/`plugdev` groups, `systemd-oomd`, journald retention, GitHub CLI, Google Cloud CLI, `framework-tool` (auto-detected on Framework hardware on 26.04+), optional NVMe udev rule |
 | `snapper` | Snapper root snapshots, `snapper-rollback`, snapshots around APT upgrades, optional hibernation |
 | `toolchains` (`gcc`, `llvm`, `arm`, `avr`, `riscv`) | Newest GCC/G++ and LLVM/Clang (from `apt.llvm.org`), linked into `~/.local/bin`, plus ARM, AVR and RISC-V cross-compilers |
 | `containers` (`podman`) | Rootless Podman with `docker.io` as the default search registry, plus Fish completion |

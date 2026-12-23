@@ -145,6 +145,31 @@
     - Apply udev rules to NVMe devices
   when: install_samsung_970_evo_nvme_rule | bool
 
+- name: Read DMI system vendor for Framework hardware detection
+  ansible.builtin.slurp:
+    src: "{{ system_dmi_vendor_path | default('/sys/class/dmi/id/sys_vendor') }}"
+  register: system_dmi_vendor_raw
+  check_mode: false
+  failed_when: false
+  when:
+    - install_framework_tool | bool
+    - ubuntu_version is version('26.04', '>=')
+    - (system_dmi_vendor_path | default('/sys/class/dmi/id/sys_vendor')) is exists
+
+- name: Install framework-tool on Framework hardware (Ubuntu/Pop!_OS 26.04+)
+  ansible.builtin.apt:
+    name: framework-tool
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  become: true
+  when:
+    - install_framework_tool | bool
+    - ubuntu_version is version('26.04', '>=')
+    - not (system_dmi_vendor_raw.skipped | default(false))
+    - system_dmi_vendor_raw.content is defined
+    - (system_dmi_vendor_raw.content | b64decode | trim) == 'Framework'
+
 - name: Check whether UFW binary is installed
   ansible.builtin.command:
     argv:
