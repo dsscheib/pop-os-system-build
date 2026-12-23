@@ -1714,5 +1714,85 @@ main "$1"
         self.assertEqual(repo['components'], ['main'])
         self.assertEqual(repo['signed_by'], '/etc/apt/keyrings/google-cloud.asc')
 
+    def test_framework_tool_is_configured_for_detected_framework_hardware(self):
+        defaults = yaml.safe_load((REPO / 'ansible/group_vars/all/00-defaults.yml').read_text(encoding='utf-8'))
+        self.assertIs(defaults['install_framework_tool'], True)
+
+        tasks = yaml.safe_load((REPO / 'ansible/roles/system/tasks/main.yml').read_text(encoding='utf-8'))
+        read_task = next(t for t in tasks if t['name'] == 'Read DMI system vendor for Framework hardware detection')
+        self.assertIn('ansible.builtin.slurp', read_task)
+        self.assertIs(read_task['check_mode'], False)
+
+        install_task = next(
+            t for t in tasks if t['name'] == 'Install framework-tool on Framework hardware (Ubuntu/Pop!_OS 26.04+)'
+        )
+        self.assertEqual(install_task['ansible.builtin.apt']['name'], 'framework-tool')
+        self.assertEqual(install_task['ansible.builtin.apt']['state'], 'present')
+        self.assertIs(install_task['become'], True)
+
+    def test_framework_tool_detection_conditions_with_ansible(self):
+        ansible_playbook = shutil.which('ansible-playbook')
+        if not ansible_playbook:
+            self.skipTest('ansible-playbook is not installed')
+
+        tasks = yaml.safe_load((REPO / 'ansible/roles/system/tasks/main.yml').read_text(encoding='utf-8'))
+        read_task = next(t for t in tasks if t['name'] == 'Read DMI system vendor for Framework hardware detection')
+        install_task = dict(
+            next(t for t in tasks if t['name'] == 'Install framework-tool on Framework hardware (Ubuntu/Pop!_OS 26.04+)')
+        )
+        install_task.pop('ansible.builtin.apt', None)
+        install_task.pop('become', None)
+        install_task['ansible.builtin.debug'] = {'msg': 'INSTALL_FRAMEWORK_TOOL'}
+
+        vendor_framework = self.root / 'dmi-framework'
+        vendor_framework.write_text('Framework\n', encoding='utf-8')
+        vendor_other = self.root / 'dmi-other'
+        vendor_other.write_text('System76\n', encoding='utf-8')
+        vendor_missing = self.root / 'dmi-missing'
+
+        playbook = self.root / 'framework-tool-play.yml'
+        playbook.write_text(
+            yaml.safe_dump([
+                {
+                    'hosts': 'localhost',
+                    'connection': 'local',
+                    'gather_facts': False,
+                    'tasks': [read_task, install_task],
+                }
+            ]),
+            encoding='utf-8',
+        )
+        env = dict(
+            os.environ,
+            ANSIBLE_LOCALHOST_WARNING='false',
+            ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+            ANSIBLE_NOCOLOR='1',
+        )
+        cases = (
+            ('framework_26_04_enabled', vendor_framework, '26.04', True, False, True),
+            ('framework_26_04_check', vendor_framework, '26.04', True, True, True),
+            ('framework_24_04_skipped', vendor_framework, '24.04', True, False, False),
+            ('other_vendor_skipped', vendor_other, '26.04', True, False, False),
+            ('missing_dmi_skipped', vendor_missing, '26.04', True, False, False),
+            ('disabled_toggle_skipped', vendor_framework, '26.04', False, False, False),
+        )
+        for label, vendor_path, ubuntu_version, enabled, check, should_install in cases:
+            with self.subTest(case=label):
+                cmd = [
+                    ansible_playbook,
+                    str(playbook),
+                    '-e', f'system_dmi_vendor_path={vendor_path}',
+                    '-e', f'ubuntu_version={ubuntu_version}',
+                    '-e', f'install_framework_tool={str(enabled).lower()}',
+                ]
+                if check:
+                    cmd.append('--check')
+                result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if should_install:
+                    self.assertIn('INSTALL_FRAMEWORK_TOOL', result.stdout)
+                else:
+                    self.assertNotIn('INSTALL_FRAMEWORK_TOOL', result.stdout)
+
 if __name__ == '__main__':
     unittest.main()
