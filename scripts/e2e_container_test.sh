@@ -376,6 +376,7 @@ gcloud --version >/dev/null
 firefox-devedition --version >/dev/null
 google-chrome --version >/dev/null
 code --version --no-sandbox >/dev/null
+test ! -e /usr/bin/copilot
 kicad-cli --version >/dev/null
 "$HOME/.local/share/kicad-python/bin/python" -c 'import kipy'
 "$HOME/.local/share/nvim-python/bin/python" -c 'import pynvim'

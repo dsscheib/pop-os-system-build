@@ -1794,5 +1794,112 @@ main "$1"
                 else:
                     self.assertNotIn('INSTALL_FRAMEWORK_TOOL', result.stdout)
 
+    def test_vscode_debconf_and_copilot_shim_tasks_with_ansible(self):
+        ansible_playbook = shutil.which('ansible-playbook')
+        if not ansible_playbook:
+            self.skipTest('ansible-playbook is not installed')
+
+        apt_tasks = yaml.safe_load((REPO / 'ansible/roles/desktop_apps/tasks/apt_apps.yml').read_text(encoding='utf-8'))
+        vscode_block = next(t for t in apt_tasks if t['name'] == 'Configure and install Visual Studio Code')['block']
+        wanted_names = [
+            'Check VS Code debconf settings',
+            'Check whether VS Code installed its /usr/bin/copilot shim',
+            'Preseed VS Code debconf to disable its copilot shim and repo rewrite',
+            'Report VS Code debconf drift in check mode',
+            'Reconfigure VS Code to remove its /usr/bin/copilot shim when present',
+            'Report VS Code /usr/bin/copilot shim removal in check mode',
+        ]
+        tasks_by_name = {t['name']: dict(t) for t in vscode_block}
+        selected = []
+        for name in wanted_names:
+            task = tasks_by_name[name]
+            task.pop('become', None)
+            selected.append(task)
+
+        stub_bin = self.root / 'vscode-stubs'
+        stub_bin.mkdir()
+        call_log = self.root / 'vscode-calls.log'
+        debconf_out = self.root / 'debconf-show.out'
+        (stub_bin / 'debconf-show').write_text(f'#!/bin/sh\ncat "{debconf_out}"\n')
+        (stub_bin / 'debconf-show').chmod(0o755)
+        (stub_bin / 'debconf-set-selections').write_text(
+            f'#!/bin/sh\nline=$(cat)\nprintf "set %s\\n" "$line" >> "{call_log}"\n'
+        )
+        (stub_bin / 'debconf-set-selections').chmod(0o755)
+        (stub_bin / 'dpkg-reconfigure').write_text(
+            f'#!/bin/sh\nprintf "reconfigure %s\\n" "$*" >> "{call_log}"\n'
+        )
+        (stub_bin / 'dpkg-reconfigure').chmod(0o755)
+
+        playbook = self.root / 'vscode-debconf-play.yml'
+        playbook.write_text(
+            yaml.safe_dump([
+                {
+                    'hosts': 'localhost',
+                    'connection': 'local',
+                    'gather_facts': False,
+                    'tasks': selected,
+                }
+            ]),
+            encoding='utf-8',
+        )
+        env = dict(
+            os.environ,
+            PATH=f'{stub_bin}:{os.environ["PATH"]}',
+            ANSIBLE_LOCALHOST_WARNING='false',
+            ANSIBLE_INVENTORY_UNPARSED_WARNING='false',
+            ANSIBLE_NOCOLOR='1',
+        )
+
+        def run_case(link_path, check=False):
+            call_log.unlink(missing_ok=True)
+            cmd = [
+                ansible_playbook,
+                str(playbook),
+                '-e', f'desktop_apps_vscode_copilot_link_path={link_path}',
+            ]
+            if check:
+                cmd.append('--check')
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = call_log.read_text(encoding='utf-8').splitlines() if call_log.exists() else []
+            return result.stdout, calls
+
+        # Case 1: drift (both debconf keys true, VS Code shim symlink present)
+        debconf_out.write_text('  code/add-copilot-command: true\n* code/add-microsoft-repo: true\n', encoding='utf-8')
+        shim_link = self.root / 'copilot-shim-link'
+        shim_link.symlink_to('/usr/share/code/bin/copilot-shim/copilot')
+
+        check_stdout, check_calls = run_case(shim_link, check=True)
+        self.assertIn('Would preseed code code/add-copilot-command = false', check_stdout)
+        self.assertIn('Would preseed code code/add-microsoft-repo = false', check_stdout)
+        self.assertIn("Would run dpkg-reconfigure code to remove VS Code's /usr/bin/copilot shim", check_stdout)
+        self.assertEqual(check_calls, [])
+
+        apply_stdout, apply_calls = run_case(shim_link, check=False)
+        self.assertEqual(
+            apply_calls,
+            [
+                'set code code/add-copilot-command boolean false',
+                'set code code/add-microsoft-repo boolean false',
+                'reconfigure -f noninteractive code',
+            ],
+        )
+        self.assertNotIn('Would preseed', apply_stdout)
+
+        # Case 2: converged (both keys false, no shim symlink)
+        debconf_out.write_text('* code/add-copilot-command: false\n* code/add-microsoft-repo: false\n', encoding='utf-8')
+        missing_link = self.root / 'copilot-missing'
+        for check in (True, False):
+            conv_stdout, conv_calls = run_case(missing_link, check=check)
+            self.assertIn('changed=0', conv_stdout)
+            self.assertEqual(conv_calls, [])
+
+        # Case 3: unrelated symlink pointing elsewhere
+        other_link = self.root / 'copilot-other'
+        other_link.symlink_to('/opt/other/copilot')
+        _, other_calls = run_case(other_link, check=False)
+        self.assertEqual(other_calls, [])
+
 if __name__ == '__main__':
     unittest.main()
