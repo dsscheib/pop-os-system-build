@@ -692,28 +692,95 @@ class SuspendThenHibernateHookTests(unittest.TestCase):
         self.call('post')
         self.assertEqual(self.slept, [])
 
-    def test_hibernate_on_ac_power_no_defers_deadline_until_unplugged(self):
+    def test_hibernate_on_ac_power_no_tracks_and_refreshes_deadline_across_ac_cycles(self):
         self.config = SLEEP_CONF + 'HibernateOnACPower=no\n'
         self.ac_online = True
-        log = self.call('pre')
-        self.assertIn('deferring deadline', log)
-        self.assertFalse(self.state.exists())
-
-        # Unplugged later: next suspend on battery starts the 1h deadline from then.
-        self.ac_online = False
-        self.now = 5000.0
         self.call('pre')
         self.assertTrue(self.state.exists())
-        self.now = 5000.0 + 3600 - 1.5
+
+        # First hourly AC check wakes early: wait past the deadline so systemd re-suspends.
+        first_deadline = 1000.0 + 3600
+        self.now = first_deadline - 0.3
+        log = self.call('post')
+        self.assertEqual(len(self.slept), 1)
+        self.assertAlmostEqual(self.now + self.slept[0], first_deadline + self.hook['MARGIN'])
+        self.assertIn('systemd#38193', log)
+
+        # systemd resets its wake alarm to now + HibernateDelaySec on the next AC cycle.
+        cycle2_start = first_deadline + self.hook['MARGIN'] + 0.05
+        self.now = cycle2_start
+        self.call('pre')
+        second_deadline = cycle2_start + 3600
+        self.now = second_deadline - 0.25
+        self.call('post')
+        self.assertEqual(len(self.slept), 2)
+        self.assertAlmostEqual(self.now + self.slept[1], second_deadline + self.hook['MARGIN'])
+
+        # A manual wake well before the refreshed deadline still returns at once.
+        cycle3_start = second_deadline + self.hook['MARGIN'] + 0.05
+        self.now = cycle3_start
+        self.call('pre')
+        self.now = cycle3_start + 600.0
+        self.assertIn('not waiting', self.call('post'))
+        self.assertEqual(len(self.slept), 2)
+
+    def test_hibernate_on_ac_power_no_unplugged_during_ac_suspend_still_waits(self):
+        self.config = SLEEP_CONF + 'HibernateOnACPower=no\n'
+        self.ac_online = True
+        self.call('pre')
+
+        # Unplugged while suspended; early wake on battery still waits so systemd hibernates.
+        self.ac_online = False
+        first_deadline = 1000.0 + 3600
+        self.now = first_deadline - 0.3
         self.call('post')
         self.assertEqual(len(self.slept), 1)
-        self.assertAlmostEqual(self.now + self.slept[0], 5000.0 + 3600 + self.hook['MARGIN'])
+        self.assertAlmostEqual(self.now + self.slept[0], first_deadline + self.hook['MARGIN'])
 
-        # Plugged back into AC before wake: post returns without waiting.
+        # If AC is unplugged right between systemd's AC check and the next pre hook,
+        # the prior deadline has already passed so the hook still refreshes it.
+        cycle2_start = first_deadline + self.hook['MARGIN'] + 0.05
+        self.now = cycle2_start
+        self.call('pre')
+        self.now = cycle2_start + 3600 - 0.4
+        self.call('post')
+        self.assertEqual(len(self.slept), 2)
+        self.assertAlmostEqual(self.now + self.slept[1], cycle2_start + 3600 + self.hook['MARGIN'])
+
+    def test_hibernate_on_ac_power_no_plugged_in_during_battery_suspend_waits_and_refreshes(self):
+        self.config = SLEEP_CONF + 'HibernateOnACPower=no\n'
+        self.ac_online = False
+        self.call('pre')
+
+        # Plugged into AC while suspended; early wake still waits so systemd sees its timer
+        # and stays suspended on AC rather than spuriously waking the machine.
         self.ac_online = True
-        self.slept.clear()
-        self.assertIn('not waiting', self.call('post'))
-        self.assertEqual(self.slept, [])
+        first_deadline = 1000.0 + 3600
+        self.now = first_deadline - 0.3
+        self.call('post')
+        self.assertEqual(len(self.slept), 1)
+        self.assertAlmostEqual(self.now + self.slept[0], first_deadline + self.hook['MARGIN'])
+
+        # Next pre on AC refreshes the deadline for the new AC cycle.
+        cycle2_start = first_deadline + self.hook['MARGIN'] + 0.05
+        self.now = cycle2_start
+        self.call('pre')
+        self.now = cycle2_start + 3600 - 0.2
+        self.call('post')
+        self.assertEqual(len(self.slept), 2)
+        self.assertAlmostEqual(self.now + self.slept[1], cycle2_start + 3600 + self.hook['MARGIN'])
+
+    def test_battery_estimation_resuspend_keeps_deadline_with_hibernate_on_ac_power_no(self):
+        self.config = SLEEP_CONF + 'HibernateOnACPower=no\n'
+        self.ac_online = False
+        self.call('pre')
+        self.now = 2500.0
+        self.call('post')
+        self.call('pre')  # Mid-run battery-estimation re-suspend keeps the first deadline.
+        self.now = 1000.0 + 3600 - 1.0
+        self.call('post')
+        self.assertEqual(len(self.slept), 1)
+        self.assertAlmostEqual(self.now + self.slept[0], 1000.0 + 3600 + self.hook['MARGIN'])
 
     def test_installed_script_never_fails_a_sleep(self):
         """Run the hook as systemd would, with systemd-analyze missing from PATH."""

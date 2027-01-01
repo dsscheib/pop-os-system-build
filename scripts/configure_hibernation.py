@@ -106,12 +106,14 @@ S2H_HOOK_TEXT = r'''#!/usr/bin/python3 -I
 # Works around systemd#38193: after the suspend step of suspend-then-hibernate,
 # systemd checks its HibernateDelaySec wake timer once, without waiting. When the
 # RTC wakes the machine slightly before that timer counts as expired, systemd
-# takes it for a manual wake and stays awake instead of hibernating.
+# takes it for a manual wake and stays awake instead of hibernating (or, with
+# HibernateOnACPower=no on AC, instead of re-suspending).
 #
 # systemd runs this hook, and waits for it, before checking the timer. On "pre"
-# it records when the suspend-then-hibernate run went to sleep; on "post" it
-# waits until just past the deadline if the wake came close to it, so systemd
-# sees its timer fire. Other wakes return at once. It never fails a sleep.
+# it records when the suspend-then-hibernate wake alarm expires (refreshing it
+# on each AC cycle when HibernateOnACPower=no, matching systemd-sleep); on
+# "post" it waits until just past the deadline if the wake came close to it, so
+# systemd sees its timer fire. Other wakes return at once. It never fails a sleep.
 import os
 import re
 import subprocess
@@ -121,7 +123,8 @@ import time
 
 STATE = '/run/pop-workstation-s2h-deadline'
 # A wake this close before the deadline is treated as the timer's. Reported
-# early wakes are under 2 seconds; a manual wake inside the window hibernates.
+# early wakes are under 2 seconds; a manual wake inside the window is treated
+# as a timer wake (hibernates on battery, or re-suspends on AC).
 EARLY = 10.0
 # Wait until this long past the deadline.
 MARGIN = 1.0
@@ -215,30 +218,29 @@ def main(argv, env, clock=lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
         return 0
     state = read_state()
     if argv[1] == 'pre':
-        # systemd sets its deadline once per run, just before the first
-        # suspend on battery; keep that record when it re-suspends to measure battery.
-        if state and state[0] == invocation:
-            return 0
         delay, hibernate_on_ac = sleep_settings(run)
         if delay is None:
             log('HibernateDelaySec= is unset or unreadable (hibernating on low battery); not watching this run')
             return 0
-        if not hibernate_on_ac and on_ac_power(run):
-            log('on AC power with HibernateOnACPower=no; deferring deadline until on battery')
+        now = clock()
+        # On battery (or with HibernateOnACPower=yes), systemd sets its
+        # HibernateDelaySec deadline once per run; keep that record when it
+        # re-suspends to measure battery. With HibernateOnACPower=no on AC,
+        # systemd resets the wake alarm to now + HibernateDelaySec on every
+        # cycle to re-check power state, so refresh the deadline each time
+        # (and whenever a prior deadline has already passed).
+        if (state and state[0] == invocation and state[1] > now
+                and (hibernate_on_ac or not on_ac_power(run))):
             return 0
-        write_state(invocation, clock() + delay)
+        write_state(invocation, now + delay)
     elif argv[1] == 'post' and state and state[0] == invocation:
-        _, hibernate_on_ac = sleep_settings(run)
-        if not hibernate_on_ac and on_ac_power(run):
-            log('on AC power with HibernateOnACPower=no; not waiting')
-            return 0
         remaining = state[1] - clock()
         if -MARGIN < remaining <= EARLY:
-            log(f'{remaining:.2f} s to the hibernate deadline at wake; '
+            log(f'{remaining:.2f} s to the HibernateDelaySec deadline at wake; '
                 f'waiting {remaining + MARGIN:.2f} s so systemd sees its timer (systemd#38193)')
             sleep(remaining + MARGIN)
         else:
-            log(f'{remaining:.0f} s to the hibernate deadline at wake; not waiting')
+            log(f'{remaining:.0f} s to the HibernateDelaySec deadline at wake; not waiting')
     return 0
 
 
